@@ -41,6 +41,7 @@ class Resumen:
     evaluados: int = 0
     filtrados: int = 0
     descargados: int = 0
+    sin_fecha: int = 0
     errores: int = 0
     pendientes: list[Pendiente] = field(default_factory=list)
 
@@ -73,7 +74,8 @@ def _fila_base(video: VideoPlano, previa: dict[str, str] | None, info: dict | No
         "video_id": video.video_id,
         "url": f"https://www.youtube.com/watch?v={video.video_id}",
         "titulo": video.titulo,
-        "fecha_audiencia": a_ddmmyyyy(parse_fecha_titulo(video.titulo)),
+        # Si el título no trae fecha se conserva la que haya llenado otro proceso en el CSV.
+        "fecha_audiencia": a_ddmmyyyy(parse_fecha_titulo(video.titulo)) or previa.get("fecha_audiencia", ""),
         "fecha_publicacion": (a_ddmmyyyy(desde_upload_date(info.get("upload_date"))) if info
                               else previa.get("fecha_publicacion", "")),
         "organo": parse_organo(video.fuente, video.titulo),
@@ -98,7 +100,6 @@ class _Corrida:
         self.ahora = ahora
         self.store = MetadataStore(config.carpeta_salida / "metadata.csv")
         self.archivados = leer_archive(config.carpeta_salida / "download_archive.txt")
-        self.infos: dict[str, dict] = {}
         self.resumen = Resumen()
         self.intentos = 0
 
@@ -112,11 +113,6 @@ class _Corrida:
 
     def _ruta_relativa(self, mp4: Path) -> str:
         return mp4.relative_to(self.config.carpeta_salida).as_posix()
-
-    def _info(self, video_id: str) -> dict:
-        if video_id not in self.infos:
-            self.infos[video_id] = self.cliente.extraer_info(video_id)
-        return self.infos[video_id]
 
     def procesar_fuente(self, fuente: str) -> None:
         try:
@@ -137,22 +133,13 @@ class _Corrida:
         if previa and previa["estado"] == "descargado":
             return None
 
-        def fecha_publicacion() -> date | None:
-            if previa and previa["fecha_publicacion"]:
-                return desde_ddmmyyyy(previa["fecha_publicacion"])
-            log.info("%s: fecha de publicación de %s", video.fuente, video.video_id)
-            return desde_upload_date(self._info(video.video_id).get("upload_date"))
-
-        try:
-            veredicto = evaluar(video, self.config.fuentes[video.fuente], self.config.anios, fecha_publicacion)
-        except Exception as e:
-            log.error("%s: error al evaluar %s: %s", video.fuente, video.video_id, e)
-            self.resumen.errores += 1
-            fila = _fila_base(video, previa, None) | {"estado": "error", "motivo": _motivo_error(e)}
-            self._registrar(fila)
+        fecha_conocida = desde_ddmmyyyy(previa["fecha_audiencia"]) if previa else None
+        veredicto = evaluar(video, self.config.fuentes[video.fuente], self.config.anios, fecha_conocida)
+        fila = _fila_base(video, previa, None)
+        if veredicto.sin_fecha:
+            self.resumen.sin_fecha += 1
+            self._registrar(fila | {"estado": "sin_fecha", "motivo": veredicto.motivo})
             return None
-
-        fila = _fila_base(video, previa, self.infos.get(video.video_id))
         if not veredicto.pasa:
             self.resumen.filtrados += 1
             self._registrar(fila | {"estado": "filtrado", "motivo": veredicto.motivo})
@@ -171,14 +158,19 @@ class _Corrida:
             self.dormir(self.config.pausa_entre_descargas_seg)
         self.intentos += 1
         previa = self.store.get(video.video_id)
-        try:
-            info = self._info(video.video_id)
+        duracion = video.duracion_seg or 0
+        if self.dry_run:
+            # Sin requests extra: el tamaño se estima con la duración.
             self.resumen.pendientes.append(Pendiente(
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
-                titulo=video.titulo, duracion_seg=video.duracion_seg or 0,
-                bytes_estimados=tamano_estimado(info)))
-            if self.dry_run:
-                return
+                titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado({"duration": duracion})))
+            return
+        info: dict | None = None
+        try:
+            info = self.cliente.extraer_info(video.video_id)
+            self.resumen.pendientes.append(Pendiente(
+                fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
+                titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado(info)))
             fila = _fila_base(video, previa, info)
             destino = ruta_video(self.config.carpeta_salida, video.fuente, veredicto.fecha_efectiva,
                                  fila["organo"], video.video_id)
@@ -195,7 +187,7 @@ class _Corrida:
         except Exception as e:
             log.error("%s: error con %s: %s", video.fuente, video.video_id, e)
             self.resumen.errores += 1
-            fila = _fila_base(video, previa, self.infos.get(video.video_id)) | {
+            fila = _fila_base(video, previa, info) | {
                 "estado": "error", "motivo": _motivo_error(e)}
         self._registrar(fila)
         self._guardar()

@@ -26,6 +26,7 @@ def _imprimir_dry_run(r: Resumen) -> None:
     for p in r.pendientes:
         print(f"{p.fuente}\t{a_ddmmyyyy(p.fecha)}\t{p.duracion_seg // 60} min\t{p.titulo}")
     print(f"Total: {len(r.pendientes)} videos | {r.horas:.1f} horas | {r.gb:.2f} GB estimados")
+    print(f"Sin fecha en el título: {r.sin_fecha} (la corrida real los marca en el CSV como sin_fecha)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -42,5 +43,5 @@ def main(argv: list[str] | None = None) -> int:
         _imprimir_dry_run(resumen)
     else:
         print(f"Evaluados: {resumen.evaluados} | Descargados: {resumen.descargados} | "
-              f"Filtrados: {resumen.filtrados} | Errores: {resumen.errores}")
+              f"Filtrados: {resumen.filtrados} | Sin fecha: {resumen.sin_fecha} | Errores: {resumen.errores}")
     return 0

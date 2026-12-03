@@ -51,8 +51,10 @@ Cada video se evalúa con estas reglas, en orden. En `motivo` queda la primera q
 1. La fuente está activa.
 2. El título no tiene keywords de `excluir` y sí tiene alguna de `incluir`.
 3. No es una transmisión en vivo ni programada, y su duración es mayor a 0.
-4. El año de la audiencia está en `anios`. La fecha se saca del título; si el título no trae fecha, se usa la fecha de publicación en YouTube.
+4. El año de la audiencia está en `anios`. La fecha se saca del título. Si el título no trae fecha, el video no se descarga y queda marcado como `sin_fecha` (ver [Videos sin fecha en el título](#videos-sin-fecha-en-el-título)).
 5. La duración está dentro del rango de la fuente.
+
+Un video sin fecha cuya duración está fuera del rango queda como `filtrado`, no como `sin_fecha`. Así, `sin_fecha` lista solo los videos a los que únicamente les falta la fecha para descargarse.
 
 ## Salida
 
@@ -76,30 +78,41 @@ La carpeta del año y la fecha del nombre salen de la fecha de la audiencia, o d
 | `fuente` | `TC` / `JNE` / `PJ` |
 | `video_id`, `url` | ID y URL de YouTube |
 | `titulo` | Título original |
-| `fecha_audiencia` | `dd/mm/yyyy`, sacada del título. Vacía si el título no trae fecha |
-| `fecha_publicacion` | `dd/mm/yyyy`, fecha de publicación en YouTube |
+| `fecha_audiencia` | `dd/mm/yyyy`, sacada del título. Si el título no trae fecha, queda vacía hasta que otro proceso la llene |
+| `fecha_publicacion` | `dd/mm/yyyy`, fecha de publicación en YouTube. Solo en videos descargados |
 | `organo` | TC: `Pleno` / `Sala Primera` / `Sala Segunda`. JNE: `Pleno`. PJ: vacío |
 | `duracion_seg` | Duración en segundos |
 | `descripcion` | Descripción del video |
 | `ruta_archivo` | Ruta del `.mp4`, relativa a `carpeta_salida`. Vacía si no se descargó |
 | `fecha_descarga` | `dd/mm/yyyy HH:MM` |
-| `estado` | `descargado` / `filtrado` / `error` |
-| `motivo` | Por qué se filtró o el mensaje de error |
+| `estado` | `descargado` / `filtrado` / `sin_fecha` / `error` |
+| `motivo` | Por qué se filtró, por qué falta la fecha o el mensaje de error |
 
-**Columnas que pueden quedar vacías en las filas filtradas.** El listado rápido de YouTube trae título y duración, pero no la fecha de publicación ni la descripción. Pedirlas cuesta unos 2 segundos por video, y los 3 canales suman más de 5000. Por eso solo se piden cuando hacen falta: cuando el título no trae fecha (para aplicar la regla 4) y cuando el video pasó todos los filtros. Las demás filas filtradas quedan con `fecha_publicacion` y `descripcion` vacías.
+**`fecha_publicacion` y `descripcion` solo se llenan en los videos descargados.** El listado de YouTube trae título y duración, pero no esos dos datos. Pedirlos cuesta alrededor de 1 MB y 2 segundos por video, y los 3 canales suman más de 5000 videos.
+
+## Videos sin fecha en el título
+
+Muchos títulos no traen fecha, sobre todo los del PJ (`🔴#EnVivo | JUICIO ORAL CONTRA ...`). Para no pedirle datos extra a YouTube, esos videos no se descargan: quedan en el CSV con `estado = sin_fecha` y `motivo = sin fecha en el título`.
+
+Para completarlos:
+
+1. Filtra en `metadata.csv` las filas con `estado = sin_fecha`.
+2. Llena su columna `fecha_audiencia` con `dd/mm/yyyy`, a mano o con otra herramienta (por ejemplo, otra IA). No cambies las otras columnas y guarda el archivo en UTF-8.
+3. Vuelve a correr `uv run audiencias`. Esos videos se evalúan con la fecha que pusiste: si el año está en `anios`, se descargan; si no, quedan como `filtrado`.
 
 ## Re-ejecución
 
 - Se puede correr las veces que haga falta. Lo descargado no se vuelve a descargar (usa el download archive de yt-dlp) y el CSV no duplica filas.
-- Las filas `filtrado` y `error` se re-evalúan en cada corrida. Si cambias la config, por ejemplo subiendo `duracion_max_min`, la siguiente corrida descarga lo que ahora pasa. Los errores se reintentan solos.
-- El CSV guarda la fecha de publicación ya obtenida, así que las corridas siguientes no la vuelven a pedir.
+- Las filas `filtrado`, `sin_fecha` y `error` se re-evalúan en cada corrida. Si cambias la config, por ejemplo subiendo `duracion_max_min`, la siguiente corrida descarga lo que ahora pasa. Los errores se reintentan solos.
+- Una `fecha_audiencia` llenada a mano en una fila sin fecha en el título se conserva entre corridas.
 - Si cortas una corrida con Ctrl+C, lo ya descargado queda registrado en el CSV.
 - `--dry-run` no escribe nada.
 
 ## Tiempos y espacio
 
-- La primera corrida pide la fecha de publicación de unos 250 videos que no la traen en el título. Son unos 10 minutos antes de empezar a descargar. Las siguientes corridas lo hacen más rápido porque reutilizan el CSV.
-- A 720p, cada hora de video ocupa unos 0.42 GB.
+- `--dry-run` solo lista los canales; no pide la metadata de cada video. Estima los GB con la duración. Tarda unos minutos, sobre todo por el TC, que tiene unos 3500 videos.
+- En la corrida real, además, se pide la metadata de cada video que se descarga (alrededor de 1 MB) y luego el video.
+- A 720p, cada hora de video ocupa unos 0.42 GB. Con `calidad_max: 360` ocupa bastante menos.
 
 ## Problemas comunes
 

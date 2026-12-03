@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 
@@ -25,6 +24,7 @@ class Veredicto:
     pasa: bool
     motivo: str
     fecha_efectiva: date | None
+    sin_fecha: bool = False  # pasaría los filtros, pero falta la fecha; queda marcado en el CSV
 
 
 def _motivo_keywords(titulo: str, cfg: FuenteConfig) -> str:
@@ -47,8 +47,17 @@ def _motivo_transmision(video: VideoPlano) -> str:
     return ""
 
 
+def _motivo_duracion(video: VideoPlano, cfg: FuenteConfig) -> str:
+    minutos = video.duracion_seg / 60
+    if cfg.duracion_min_min <= minutos <= cfg.duracion_max_min:
+        return ""
+    return f"duración {minutos:.1f} min fuera de [{cfg.duracion_min_min:g}, {cfg.duracion_max_min:g}]"
+
+
 def evaluar(video: VideoPlano, cfg: FuenteConfig, anios: tuple[int, ...],
-            fecha_publicacion: Callable[[], date | None]) -> Veredicto:
+            fecha_conocida: date | None = None) -> Veredicto:
+    """Aplica las reglas en orden. `fecha_conocida` es la fecha_audiencia ya registrada (p. ej. la que
+    llenó otro proceso) y solo se usa si el título no trae fecha."""
     if not cfg.activa:
         return Veredicto(False, "fuente inactiva", None)
     if motivo := _motivo_keywords(video.titulo, cfg):
@@ -56,14 +65,13 @@ def evaluar(video: VideoPlano, cfg: FuenteConfig, anios: tuple[int, ...],
     if motivo := _motivo_transmision(video):
         return Veredicto(False, motivo, None)
 
-    fecha = parse_fecha_titulo(video.titulo) or fecha_publicacion()
+    fecha = parse_fecha_titulo(video.titulo) or fecha_conocida
     if fecha is None:
-        return Veredicto(False, "sin fecha", None)
+        if motivo := _motivo_duracion(video, cfg):
+            return Veredicto(False, motivo, None)
+        return Veredicto(False, "sin fecha en el título", None, sin_fecha=True)
     if fecha.year not in anios:
         return Veredicto(False, f"año {fecha.year} no está en anios", fecha)
-
-    minutos = video.duracion_seg / 60
-    if not cfg.duracion_min_min <= minutos <= cfg.duracion_max_min:
-        rango = f"[{cfg.duracion_min_min:g}, {cfg.duracion_max_min:g}]"
-        return Veredicto(False, f"duración {minutos:.1f} min fuera de {rango}", fecha)
+    if motivo := _motivo_duracion(video, cfg):
+        return Veredicto(False, motivo, fecha)
     return Veredicto(True, "", fecha)

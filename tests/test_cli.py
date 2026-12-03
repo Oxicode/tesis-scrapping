@@ -10,7 +10,7 @@ def test_dry_run_imprime_lista_y_totales(monkeypatch, capsys):
     capturado = {}
     def fake_ejecutar(config, cliente, **kw):
         capturado.update(kw)
-        return Resumen(pendientes=[Pendiente("TC", "a1", date(2026, 11, 24), "Audiencia Pública de Pleno", 1800, 500_000_000)])
+        return Resumen(sin_fecha=7, pendientes=[Pendiente("TC", "a1", date(2026, 11, 24), "Audiencia Pública de Pleno", 1800, 500_000_000)])
     monkeypatch.setattr(cli, "YoutubeCliente", lambda *a, **k: object())
     monkeypatch.setattr(cli, "ejecutar", fake_ejecutar)
     assert cli.main(["--config", str(REPO / "config.yaml"), "--dry-run", "--fuente", "TC"]) == 0
@@ -18,12 +18,13 @@ def test_dry_run_imprime_lista_y_totales(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "TC\t24/11/2026\t30 min\tAudiencia Pública de Pleno" in out
     assert "Total: 1 videos | 0.5 horas | 0.50 GB estimados" in out
+    assert "Sin fecha en el título: 7" in out
 
 def test_corrida_real_imprime_resumen(monkeypatch, capsys):
     monkeypatch.setattr(cli, "YoutubeCliente", lambda *a, **k: object())
-    monkeypatch.setattr(cli, "ejecutar", lambda c, cl, **kw: Resumen(evaluados=4, filtrados=2, descargados=2))
+    monkeypatch.setattr(cli, "ejecutar", lambda c, cl, **kw: Resumen(evaluados=5, filtrados=2, descargados=2, sin_fecha=1))
     assert cli.main(["--config", str(REPO / "config.yaml")]) == 0
-    assert "Evaluados: 4 | Descargados: 2 | Filtrados: 2 | Errores: 0" in capsys.readouterr().out
+    assert "Evaluados: 5 | Descargados: 2 | Filtrados: 2 | Sin fecha: 1 | Errores: 0" in capsys.readouterr().out
 
 def test_config_invalida_devuelve_2(tmp_path, capsys):
     p = tmp_path / "c.yaml"

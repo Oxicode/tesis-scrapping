@@ -939,3 +939,11 @@ Expected: funciona sin pasos que no estén escritos.
 git add config.prueba.yaml
 git commit -m "test: config acotada para la verificación de aceptación"
 ```
+
+---
+
+## Addendum (02/12/2026, decisión del usuario durante la ejecución)
+
+- **Títulos sin fecha:** no se pide la fecha de publicación a YouTube. Si las reglas 1 a 3 y 5 pasan, la fila queda con `estado = sin_fecha` y `motivo = sin fecha en el título`. Otro proceso (otra IA) llena `fecha_audiencia` en el CSV, y la siguiente corrida usa esa fecha (`evaluar(..., fecha_conocida=...)`). Reemplaza la regla 4 de la spec.
+- **`--dry-run`** ya no hace extracciones completas: estima los GB con la duración (120 KB/s).
+- **Task 8 (aceptación contra YouTube):** postergada por wifi limitado. `config.prueba.yaml` usa 360p y ventanas angostas. Con el cambio anterior, el PJ casi no descargará nada hasta que se completen las fechas.
