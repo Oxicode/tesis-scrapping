@@ -1,0 +1,87 @@
+"""Carga y validación de config.yaml."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+CANALES: dict[str, str] = {
+    "TC": "UCsJUUlnSgzaIFeA_ZAyz4lA",
+    "JNE": "UCxWXQ1Ma8gHkMRxtOMc6K_Q",
+    "PJ": "UCvCLoltBg5y32b0oBG8j0EQ",
+}
+
+_CLAVES = ("anios", "calidad_max", "pausa_entre_descargas_seg", "carpeta_salida", "fuentes")
+_CLAVES_FUENTE = ("activa", "duracion_min_min", "duracion_max_min", "incluir", "excluir")
+
+
+class ConfigError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class FuenteConfig:
+    activa: bool
+    duracion_min_min: float
+    duracion_max_min: float
+    incluir: tuple[str, ...]
+    excluir: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Config:
+    anios: tuple[int, ...]
+    calidad_max: int
+    pausa_entre_descargas_seg: float
+    carpeta_salida: Path
+    fuentes: dict[str, FuenteConfig]
+
+
+def _cargar_fuente(nombre: str, datos: object) -> FuenteConfig:
+    if nombre not in CANALES:
+        raise ConfigError(f"fuente desconocida: {nombre} (válidas: {', '.join(CANALES)})")
+    if not isinstance(datos, dict):
+        raise ConfigError(f"la fuente {nombre} debe ser un mapa con {', '.join(_CLAVES_FUENTE)}")
+    for clave in _CLAVES_FUENTE:
+        if clave not in datos:
+            raise ConfigError(f"falta la clave '{clave}' en la fuente {nombre}")
+    fuente = FuenteConfig(
+        activa=bool(datos["activa"]),
+        duracion_min_min=float(datos["duracion_min_min"]),
+        duracion_max_min=float(datos["duracion_max_min"]),
+        incluir=tuple(str(k) for k in datos["incluir"] or ()),
+        excluir=tuple(str(k) for k in datos["excluir"] or ()),
+    )
+    if fuente.duracion_min_min > fuente.duracion_max_min:
+        raise ConfigError(f"en la fuente {nombre}, duracion_min_min es mayor que duracion_max_min")
+    return fuente
+
+
+def cargar_config(ruta: Path) -> Config:
+    ruta = Path(ruta)
+    try:
+        datos = yaml.safe_load(ruta.read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ConfigError(f"no se pudo leer {ruta}: {e}") from e
+    except yaml.YAMLError as e:
+        raise ConfigError(f"YAML inválido en {ruta}: {e}") from e
+    if not isinstance(datos, dict):
+        raise ConfigError(f"{ruta} debe contener un mapa de claves")
+    for clave in _CLAVES:
+        if clave not in datos:
+            raise ConfigError(f"falta la clave '{clave}' en {ruta}")
+    anios = tuple(int(a) for a in datos["anios"] or ())
+    if not anios:
+        raise ConfigError("anios no puede estar vacío")
+    if not isinstance(datos["fuentes"], dict):
+        raise ConfigError("fuentes debe ser un mapa")
+    fuentes = {str(n): _cargar_fuente(str(n), f) for n, f in datos["fuentes"].items()}
+    return Config(
+        anios=anios,
+        calidad_max=int(datos["calidad_max"]),
+        pausa_entre_descargas_seg=float(datos["pausa_entre_descargas_seg"]),
+        carpeta_salida=(ruta.resolve().parent / str(datos["carpeta_salida"])).resolve(),
+        fuentes=fuentes,
+    )

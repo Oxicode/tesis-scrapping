@@ -1,0 +1,24 @@
+anios: [2026]            # array: se pueden agregar más años, ej. [2024, 2025, 2026]
+calidad_max: 720         # altura máxima del video en px
+pausa_entre_descargas_seg: 5
+carpeta_salida: ./data
+
+fuentes:
+  TC:
+    activa: true
+    duracion_min_min: 10
+    duracion_max_min: 60
+    incluir: ["Audiencia Pública"]
+    excluir: ["Noticiero"]
+  JNE:
+    activa: true
+    duracion_min_min: 10
+    duracion_max_min: 60
+    incluir: ["Audiencia Pública"]
+    excluir: []
+  PJ:
+    activa: true
+    duracion_min_min: 10
+    duracion_max_min: 60
+    incluir: ["juicio oral", "audiencia", "prisión preventiva", "investigación preparatoria", "apelación", "casación", "lectura de sentencia"]
+    excluir: ["Poder Judicial Responde"]
