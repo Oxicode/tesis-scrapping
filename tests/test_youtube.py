@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pytest
@@ -53,8 +54,16 @@ def test_listar_canal_si_falla_una_pestana_sigue(monkeypatch, tmp_path):
 
 def test_listar_canal_si_fallan_ambas_lanza(monkeypatch, tmp_path):
     c, _ = cliente_con(monkeypatch, tmp_path, {"streams": ErrorYoutube("x"), "videos": ErrorYoutube("y")})
-    with pytest.raises(ErrorYoutube):
+    with pytest.raises(ErrorYoutube) as e:
         c.listar_canal("PJ", "UCabc")
+    assert e.value.transitorio is False
+
+def test_listar_canal_bloqueado_es_transitorio(monkeypatch, tmp_path):
+    bloqueo = ErrorYoutube("HTTP Error 429", transitorio=True)
+    c, _ = cliente_con(monkeypatch, tmp_path, {"streams": ErrorYoutube("x"), "videos": bloqueo})
+    with pytest.raises(ErrorYoutube) as e:
+        c.listar_canal("PJ", "UCabc")
+    assert e.value.transitorio is True
 
 def test_leer_archive(tmp_path):
     (tmp_path / "a.txt").write_text("youtube abc\nyoutube def\n")
@@ -150,6 +159,19 @@ def test_bajar_subtitulos_error_transitorio(monkeypatch, tmp_path):
     with pytest.raises(ErrorYoutube) as e:
         YoutubeCliente("audio", 720, tmp_path / "a.txt").bajar_subtitulos("p1", tmp_path / "p1")
     assert e.value.transitorio is True
+
+def test_envolver_quita_colores_y_prefijo(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, error=DownloadError(
+        "\x1b[0;31mERROR:\x1b[0m Unable to download video subtitles for 'es': HTTP Error 429: Too Many Requests"))
+    with pytest.raises(ErrorYoutube) as e:
+        YoutubeCliente("audio", 720, tmp_path / "a.txt").bajar_subtitulos("p1", tmp_path / "p1")
+    assert str(e.value) == "Unable to download video subtitles for 'es': HTTP Error 429: Too Many Requests"
+    assert e.value.transitorio is True
+
+def test_logger_ytdlp_quita_colores(caplog):
+    with caplog.at_level(logging.WARNING, logger="audiencias.youtube"):
+        youtube._LoggerYtdlp().warning("\x1b[0;33mWARNING:\x1b[0m algo raro")
+    assert [r.getMessage() for r in caplog.records] == ["algo raro"]
 
 def test_descargar_audio_devuelve_m4a(monkeypatch, tmp_path):
     fake = instalar_fake(monkeypatch, escribe=[".m4a"], info={})

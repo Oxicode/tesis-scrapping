@@ -25,6 +25,15 @@ _TRANSITORIOS = re.compile(r"http error (429|5\d\d)|not a bot|timed out|connecti
                            re.IGNORECASE)
 
 
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+_PREFIJO = re.compile(r"^(ERROR|WARNING):\s*")
+
+
+def limpiar_mensaje(mensaje: str) -> str:
+    """Quita los colores ANSI que yt-dlp agrega en una terminal y su prefijo ERROR:/WARNING:."""
+    return _PREFIJO.sub("", _ANSI.sub("", mensaje))
+
+
 def es_transitorio(mensaje: str) -> bool:
     return bool(_TRANSITORIOS.search(mensaje))
 
@@ -36,7 +45,8 @@ class ErrorYoutube(Exception):
 
 
 def _envolver(e: YoutubeDLError) -> ErrorYoutube:
-    return ErrorYoutube(str(e), transitorio=es_transitorio(str(e)))
+    mensaje = limpiar_mensaje(str(e))
+    return ErrorYoutube(mensaje, transitorio=es_transitorio(mensaje))
 
 
 class _LoggerYtdlp:
@@ -50,7 +60,7 @@ class _LoggerYtdlp:
 
     def warning(self, msg: str) -> None:
         if "translated fields" not in msg:
-            log.warning(msg)
+            log.warning(limpiar_mensaje(msg))
 
     def error(self, msg: str) -> None:
         log.debug(msg)  # el error llega igual como excepción y se registra en el CSV
@@ -118,13 +128,13 @@ class YoutubeCliente:
 
     def listar_canal(self, fuente: str, channel_id: str) -> list[VideoPlano]:
         videos: dict[str, VideoPlano] = {}
-        fallas = 0
+        fallas: list[ErrorYoutube] = []
         for pestana in PESTANAS:
             url = f"https://www.youtube.com/channel/{channel_id}/{pestana}"
             try:
                 info = self._extraer_flat(url)
             except ErrorYoutube as e:
-                fallas += 1
+                fallas.append(e)
                 log.warning("%s: no se pudo listar %s: %s", fuente, url, e)
                 continue
             for e in info.get("entries") or ():
@@ -138,8 +148,9 @@ class YoutubeCliente:
                     duracion_seg=int(duracion) if duracion is not None else None,
                     live_status=e.get("live_status"),
                 )
-        if fallas == len(PESTANAS):
-            raise ErrorYoutube(f"no se pudo listar ninguna pestaña del canal {channel_id}")
+        if len(fallas) == len(PESTANAS):
+            raise ErrorYoutube(f"no se pudo listar ninguna pestaña del canal {channel_id}",
+                               transitorio=any(f.transitorio for f in fallas))
         return list(videos.values())
 
     def extraer_info(self, video_id: str) -> dict:
