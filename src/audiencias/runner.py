@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
@@ -15,7 +16,7 @@ from audiencias.csv_store import MetadataStore
 from audiencias.fechas import (a_ddmmyyyy, desde_ddmmyyyy, desde_upload_date,
                                parse_fecha_titulo, parse_organo)
 from audiencias.filtros import Veredicto, VideoPlano, evaluar
-from audiencias.youtube import ErrorYoutube, leer_archive, tamano_estimado
+from audiencias.youtube import AlAvanzar, ErrorYoutube, leer_archive, tamano_estimado
 
 log = logging.getLogger(__name__)
 
@@ -27,8 +28,35 @@ SIN_SUBTITULOS = PREFIJO_NOTA + "sin subtítulos en español"
 class Cliente(Protocol):
     def listar_canal(self, fuente: str, channel_id: str) -> list[VideoPlano]: ...
     def extraer_info(self, video_id: str) -> dict: ...
-    def descargar(self, video_id: str, destino_sin_ext: Path) -> Path: ...
+    def descargar(self, video_id: str, destino_sin_ext: Path, al_avanzar: AlAvanzar | None = None) -> Path: ...
     def bajar_subtitulos(self, video_id: str, destino_sin_ext: Path) -> tuple[Path | None, dict]: ...
+
+
+class Progreso(Protocol):
+    """Lo que el runner avisa mientras trabaja. La CLI lo dibuja; el runner no sabe cómo."""
+
+    def listando(self, fuente: str) -> AbstractContextManager[None]: ...
+    def fuente(self, fuente: str, total: int) -> AbstractContextManager[None]: ...
+    def avanzar(self, pasos: int = 1) -> None: ...
+    def estado(self, texto: str) -> None: ...   # "" limpia el estado
+    def archivo(self, nombre: str) -> AbstractContextManager[AlAvanzar]: ...
+
+
+class SinProgreso:
+    def listando(self, fuente: str) -> AbstractContextManager[None]:
+        return nullcontext()
+
+    def fuente(self, fuente: str, total: int) -> AbstractContextManager[None]:
+        return nullcontext()
+
+    def avanzar(self, pasos: int = 1) -> None:
+        pass
+
+    def estado(self, texto: str) -> None:
+        pass
+
+    def archivo(self, nombre: str) -> AbstractContextManager[AlAvanzar]:
+        return nullcontext(lambda bajados, total: None)
 
 
 @dataclass(frozen=True)
@@ -133,8 +161,9 @@ class _Candidato:
 
 class _Corrida:
     def __init__(self, config: Config, cliente: Cliente, dry_run: bool,
-                 dormir: Callable[[float], None], ahora: Callable[[], datetime]) -> None:
+                 dormir: Callable[[float], None], ahora: Callable[[], datetime], progreso: Progreso) -> None:
         self.config = config
+        self.progreso = progreso
         self.cliente = cliente
         self.dry_run = dry_run
         self.dormir = dormir
@@ -159,7 +188,9 @@ class _Corrida:
     def _pausar(self) -> None:
         """Pausa antes de cada request a YouTube (descarga o subtítulos), salvo el primero."""
         if self.intentos:
+            self.progreso.estado(f"esperando {self.config.pausa_entre_descargas_seg:g} s")
             self.dormir(self.config.pausa_entre_descargas_seg)
+            self.progreso.estado("")
         self.intentos += 1
 
     def _encolar_si_faltan_subtitulos(self, fila: dict[str, str]) -> None:
@@ -170,22 +201,34 @@ class _Corrida:
 
     def procesar_fuente(self, fuente: str) -> None:
         try:
-            videos = self.cliente.listar_canal(fuente, CANALES[fuente])
+            with self.progreso.listando(fuente):
+                videos = self.cliente.listar_canal(fuente, CANALES[fuente])
         except Exception as e:
             log.error("%s: no se pudo listar el canal: %s", fuente, e)
             self.resumen.errores += 1
             return
-        log.info("%s: %d videos listados", fuente, len(videos))
         self.cola_subtitulos = []
+        sin_fecha_antes, filtrados_antes = self.resumen.sin_fecha, self.resumen.filtrados
         candidatos = [c for v in videos if (c := self._evaluar(v))]
         self._guardar()
-        for candidato in candidatos:
-            self._procesar_candidato(candidato)
+        sin_fecha = self.resumen.sin_fecha - sin_fecha_antes
+        filtrados = self.resumen.filtrados - filtrados_antes
+        log.info("%s: %d videos → %d para bajar · %d sin fecha · %d filtrados · %d ya bajados", fuente, len(videos),
+                 len(candidatos), sin_fecha, filtrados, len(videos) - len(candidatos) - sin_fecha - filtrados)
         if self.dry_run:
+            for candidato in candidatos:
+                self._procesar_candidato(candidato)
             self.resumen.subtitulos_pendientes += len(self.cola_subtitulos)
             return
-        for video_id, destino in self.cola_subtitulos:
-            self._procesar_subtitulos(video_id, destino)
+        # Cada audio cuenta 2 tareas: la descarga y sus subtítulos.
+        total = 2 * len(candidatos) + len(self.cola_subtitulos)
+        if not total:
+            return
+        with self.progreso.fuente(fuente, total):
+            for candidato in candidatos:
+                self._procesar_candidato(candidato)
+            for video_id, destino in self.cola_subtitulos:
+                self._procesar_subtitulos(video_id, destino)
 
     def _evaluar(self, video: VideoPlano) -> _Candidato | None:
         self.resumen.evaluados += 1
@@ -242,8 +285,9 @@ class _Corrida:
             fila = _fila_base(video, previa, info)
             destino = ruta_media(self.config.carpeta_salida, self.config.formato, video.fuente,
                                  veredicto.fecha_efectiva, fila["organo"], video.video_id)
-            log.info("%s: descargando %s (%s)", video.fuente, video.video_id, video.titulo)
-            archivo = self.cliente.descargar(video.video_id, destino)
+            nombre = f"{destino.name}.{FORMATOS[self.config.formato][1]}"
+            with self.progreso.archivo(nombre) as al_avanzar:
+                archivo = self.cliente.descargar(video.video_id, destino, al_avanzar)
             fila |= {
                 "ruta_archivo": self._ruta_relativa(archivo),
                 "fecha_descarga": self.ahora().strftime("%d/%m/%Y %H:%M"),
@@ -251,12 +295,14 @@ class _Corrida:
                 "motivo": "",
             }
             self.resumen.descargados += 1
-            log.info("%s: descargado %s", video.fuente, archivo)
+            log.info("✓ audio %s (%.1f MB)", archivo.name, archivo.stat().st_size / 1e6)
+            self.progreso.avanzar()
             # Siempre, aunque la fila dijera no_disponible: el .srt queda junto al archivo nuevo.
             self.cola_subtitulos.append((video.video_id, destino))
         except Exception as e:
-            log.error("%s: error con %s: %s", video.fuente, video.video_id, e)
+            log.error("✗ audio %s: %s", video.video_id, _motivo_error(e))
             self.resumen.errores += 1
+            self.progreso.avanzar(2)   # sus subtítulos ya no se piden
             nota = nota_subtitulos(previa["motivo"]) if previa else ""
             fila = _fila_base(video, previa, info) | {
                 "estado": "error", "motivo": unir_motivo(_motivo_error(e), nota)}
@@ -265,6 +311,7 @@ class _Corrida:
 
     def _procesar_subtitulos(self, video_id: str, destino_sin_ext: Path) -> None:
         self._pausar()
+        self.progreso.estado(f"subtítulos {video_id}")
         fila = self.store.get(video_id)
         try:
             srt, info = self.cliente.bajar_subtitulos(video_id, destino_sin_ext)
@@ -274,27 +321,33 @@ class _Corrida:
             cambios = {"subtitulos": "error" if transitorio else "no_disponible"}
             if transitorio:
                 self.resumen.errores += 1
-            log.warning("%s: subtítulos de %s: %s", fila["fuente"], video_id, e)
+                log.warning("✗ srt %s: %s", video_id, _motivo_error(e))
+            else:
+                log.info("– srt %s: %s", video_id, _motivo_error(e))
         else:
             if srt:
                 nota, cambios = "", {"subtitulos": "descargado", "ruta_subtitulos": self._ruta_relativa(srt)}
                 self.resumen.subtitulos += 1
+                log.info("✓ srt %s", srt.name)
             else:
                 nota, cambios = SIN_SUBTITULOS, {"subtitulos": "no_disponible", "ruta_subtitulos": ""}
+                log.info("– srt %s: %s", video_id, SIN_SUBTITULOS.removeprefix(PREFIJO_NOTA))
             if fecha := a_ddmmyyyy(desde_upload_date(info.get("upload_date"))):
                 cambios["fecha_publicacion"] = fecha
             if info.get("description"):
                 cambios["descripcion"] = info["description"]
         self.store.upsert(fila | cambios | {"motivo": unir_motivo(fila["motivo"], nota)})
         self.store.guardar()
+        self.progreso.avanzar()
+        self.progreso.estado("")
 
 
 def ejecutar(config: Config, cliente: Cliente, *, fuente: str | None = None, dry_run: bool = False,
              dormir: Callable[[float], None] = time.sleep,
-             ahora: Callable[[], datetime] = datetime.now) -> Resumen:
+             ahora: Callable[[], datetime] = datetime.now, progreso: Progreso | None = None) -> Resumen:
     if fuente is not None and fuente not in config.fuentes:
         raise ConfigError(f"la fuente {fuente} no está en la config")
-    corrida = _Corrida(config, cliente, dry_run, dormir, ahora)
+    corrida = _Corrida(config, cliente, dry_run, dormir, ahora, progreso or SinProgreso())
     for nombre in [fuente] if fuente else list(config.fuentes):
         if not config.fuentes[nombre].activa:
             log.info("%s: fuente inactiva, se omite", nombre)

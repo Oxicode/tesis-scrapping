@@ -1,3 +1,5 @@
+import logging
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -37,10 +39,12 @@ class FakeCliente:
             raise ErrorYoutube("Video unavailable")
         return INFOS[video_id]
 
-    def descargar(self, video_id, destino_sin_ext):
+    def descargar(self, video_id, destino_sin_ext, al_avanzar=None):
         if len(self.descargas) + 1 == self.interrumpir_en:
             raise KeyboardInterrupt
         self.descargas.append(video_id)
+        if al_avanzar:
+            al_avanzar(1, 1)
         m4a = Path(f"{destino_sin_ext}.m4a")
         m4a.parent.mkdir(parents=True, exist_ok=True)
         m4a.write_bytes(b"x")
@@ -99,7 +103,7 @@ def test_corrida_completa(cfg):
 
 def test_formato_video_guarda_mp4_en_videos(cfg):
     class FakeVideo(FakeCliente):
-        def descargar(self, video_id, destino_sin_ext):
+        def descargar(self, video_id, destino_sin_ext, al_avanzar=None):
             mp4 = Path(f"{destino_sin_ext}.mp4")
             mp4.parent.mkdir(parents=True, exist_ok=True)
             mp4.write_bytes(b"x")
@@ -301,3 +305,88 @@ def test_nota_subtitulos():
     assert nota_subtitulos("a | subtítulos: x") == "subtítulos: x"
     assert nota_subtitulos("subtítulos: x") == "subtítulos: x"
     assert nota_subtitulos("a") == ""
+
+
+class FakeProgreso:
+    def __init__(self):
+        self.eventos = []
+
+    @contextmanager
+    def listando(self, fuente):
+        self.eventos.append(("listando", fuente))
+        yield
+
+    @contextmanager
+    def fuente(self, fuente, total):
+        self.eventos.append(("fuente", fuente, total))
+        yield
+        self.eventos.append(("fin", fuente))
+
+    def avanzar(self, pasos=1):
+        self.eventos.append(("avanzar", pasos))
+
+    def estado(self, texto):
+        if texto:
+            self.eventos.append(("estado", texto))
+
+    @contextmanager
+    def archivo(self, nombre):
+        self.eventos.append(("archivo", nombre))
+        yield lambda b, t: self.eventos.append(("bytes", b, t))
+
+
+def sin_estados(eventos):
+    return [e for e in eventos if e[0] != "estado"]
+
+
+def test_progreso_de_una_corrida(cfg):
+    p = FakeProgreso()
+    ejecutar(cfg, FakeCliente(), dormir=lambda s: None, progreso=p)
+    assert sin_estados(p.eventos) == [
+        ("listando", "TC"), ("fuente", "TC", 2), ("archivo", "2026-11-24_Pleno_a1.m4a"), ("bytes", 1, 1),
+        ("avanzar", 1), ("avanzar", 1), ("fin", "TC"),
+        ("listando", "PJ"), ("fuente", "PJ", 3), ("archivo", "2026-10-15_p2.m4a"), ("bytes", 1, 1),
+        ("avanzar", 1), ("avanzar", 1), ("avanzar", 1), ("fin", "PJ")]
+    assert ("estado", "esperando 5 s") in p.eventos and ("estado", "subtítulos p1") in p.eventos
+
+
+def test_descarga_fallida_avanza_dos(cfg):
+    p = FakeProgreso()
+    ejecutar(cfg, FakeCliente(fallar={"a1"}), dormir=lambda s: None, progreso=p)
+    assert sin_estados(p.eventos)[:4] == [("listando", "TC"), ("fuente", "TC", 2), ("avanzar", 2), ("fin", "TC")]
+
+
+def test_sin_tareas_no_abre_barra(cfg):
+    correr(cfg, FakeCliente())
+    p = FakeProgreso()
+    ejecutar(cfg, FakeCliente(), dormir=lambda s: None, progreso=p)
+    assert p.eventos == [("listando", "TC"), ("listando", "PJ")]
+
+
+def test_dry_run_solo_lista(cfg):
+    p = FakeProgreso()
+    ejecutar(cfg, FakeCliente(), dry_run=True, progreso=p)
+    assert p.eventos == [("listando", "TC"), ("listando", "PJ")]
+
+
+def test_mensajes(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="audiencias.runner"):
+        correr(cfg, FakeCliente(sin_subs={"p1"}, fallar_subs={"p2": ErrorYoutube("HTTP Error 429", transitorio=True)}))
+    msgs = [r.getMessage() for r in caplog.records]
+    assert "TC: 3 videos → 1 para bajar · 0 sin fecha · 2 filtrados · 0 ya bajados" in msgs
+    assert "PJ: 2 videos → 1 para bajar · 1 sin fecha · 0 filtrados · 0 ya bajados" in msgs
+    assert "✓ audio 2026-11-24_Pleno_a1.m4a (0.0 MB)" in msgs and "✓ srt 2026-11-24_Pleno_a1.es.srt" in msgs
+    assert "– srt p1: sin subtítulos en español" in msgs and "✗ srt p2: ErrorYoutube: HTTP Error 429" in msgs
+
+
+def test_mensaje_ya_bajados(cfg, caplog):
+    correr(cfg, FakeCliente())
+    with caplog.at_level(logging.INFO, logger="audiencias.runner"):
+        correr(cfg, FakeCliente())
+    assert "PJ: 2 videos → 0 para bajar · 1 sin fecha · 0 filtrados · 1 ya bajados" in [r.getMessage() for r in caplog.records]
+
+
+def test_mensaje_de_audio_fallido(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="audiencias.runner"):
+        correr(cfg, FakeCliente(fallar={"a1"}))
+    assert "✗ audio a1: ErrorYoutube: Video unavailable" in [r.getMessage() for r in caplog.records]
