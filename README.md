@@ -50,7 +50,7 @@ uv run audiencias --config otra.yaml   # otra configuración
 
 Antes de cada corrida grande, corre primero `--dry-run`.
 
-Mientras corre muestra un spinner al listar cada canal, una barra por fuente y otra por archivo (MB, velocidad, tiempo restante), y una línea por cada audio y subtítulo (`✓` listo, `–` no disponible, `✗` error). Si YouTube bloquea, avisa con `⏸` y la hora del reintento; si después de 4 reintentos sigue bloqueado, ese pedido queda como error para la próxima corrida y pasa al siguiente. Al final, una tabla con el resumen (la fila "Bloqueos" cuenta las esperas). Si rediriges la salida a un archivo, las barras no se animan.
+Mientras corre muestra un spinner al listar cada canal, una barra por fuente y otra por archivo (MB, velocidad, tiempo restante), y una línea por cada audio y subtítulo (`✓` listo, `–` no disponible, `✗` error). Si YouTube bloquea, avisa con `⏸` y la hora del reintento; si después de 4 reintentos sigue bloqueado, ese pedido queda como error para la próxima corrida y pasa al siguiente (la espera siguiente arranca en 30 min hasta que un pedido salga bien). Si lo que sigue bloqueado son los subtítulos, los que faltan quedan para la próxima corrida y el audio sigue bajando. Al final, una tabla con el resumen (la fila "Bloqueos" cuenta las esperas). Si rediriges la salida a un archivo, las barras no se animan.
 
 ## Cómo se filtra
 

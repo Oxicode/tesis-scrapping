@@ -179,6 +179,9 @@ class _Corrida:
         self.resumen = Resumen()
         self.intentos = 0
         self.nivel_bloqueo = 0   # índice de la próxima espera; un pedido exitoso lo vuelve a 0
+        # Si los subtítulos siguen bloqueados tras los reintentos, el resto queda para la próxima corrida:
+        # esperarlos de a uno frenaría el audio de las fuentes que vienen después.
+        self.subtitulos_bloqueados = False
         self.cola_subtitulos: list[tuple[str, Path]] = []
 
     def _registrar(self, fila: dict[str, str]) -> None:
@@ -259,6 +262,9 @@ class _Corrida:
             for candidato in candidatos:
                 self._procesar_candidato(candidato)
             for video_id, destino in self.cola_subtitulos:
+                if self.subtitulos_bloqueados:
+                    self.progreso.avanzar()   # la fila queda sin tocar y se pide en la próxima corrida
+                    continue
                 self._procesar_subtitulos(video_id, destino)
 
     def _evaluar(self, video: VideoPlano) -> _Candidato | None:
@@ -355,6 +361,10 @@ class _Corrida:
             if transitorio:
                 self.resumen.errores += 1
                 log.warning("✗ srt %s: %s", video_id, _motivo_error(e))
+                if isinstance(e, ErrorYoutube) and not self.subtitulos_bloqueados:
+                    self.subtitulos_bloqueados = True
+                    log.warning("⏸ YouTube sigue bloqueando los subtítulos: "
+                                "los que faltan quedan para la próxima corrida")
             else:
                 log.info("– srt %s: %s", video_id, _motivo_error(e))
         else:

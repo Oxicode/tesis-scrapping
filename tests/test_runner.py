@@ -416,14 +416,32 @@ def test_bloqueo_espera_y_reintenta_el_mismo_video(cfg):
     assert csv.get("a1")["subtitulos"] == "descargado" and r.errores == 0 and r.bloqueos == 2
 
 
-def test_bloqueo_que_no_cede_queda_error_y_sigue(cfg):
+def test_subtitulos_bloqueados_quedan_para_la_proxima_corrida(cfg):
     fake = FakeCliente(fallar_subs={"p1": BLOQUEO, "p2": BLOQUEO})
     r, pausas, csv = correr(cfg, fake)
-    # p1 agota sus 4 reintentos; p2 viene enseguida y arranca en la espera más larga.
-    assert esperas(pausas) == [120, 300, 900, 1800] + [1800] * 4
-    assert fake.subtitulos.count("p1") == 5 and fake.subtitulos.count("p2") == 5
-    assert (csv.get("p1")["subtitulos"], csv.get("p2")["subtitulos"]) == ("error", "error")
-    assert csv.get("p2")["estado"] == "descargado" and r.errores == 2 and r.bloqueos == 8
+    # p1 agota sus 4 reintentos; YouTube sigue bloqueando los subtítulos y p2 ya no se pide.
+    assert esperas(pausas) == [120, 300, 900, 1800]
+    assert fake.subtitulos.count("p1") == 5 and "p2" not in fake.subtitulos
+    assert (csv.get("p1")["subtitulos"], csv.get("p2")["subtitulos"]) == ("error", "")
+    assert csv.get("p2")["estado"] == "descargado" and r.errores == 1 and r.bloqueos == 4
+    fake2 = FakeCliente()
+    _, _, csv2 = correr(cfg, fake2)
+    assert fake2.descargas == [] and {"p1", "p2"} <= set(fake2.subtitulos)
+    assert csv2.get("p2")["subtitulos"] == "descargado"
+
+
+def test_subtitulos_bloqueados_no_frenan_el_audio_de_otra_fuente(cfg):
+    p, pausas, fake = FakeProgreso(), [], FakeCliente(fallar_subs={"a1": BLOQUEO})
+    ejecutar(cfg, fake, dormir=pausas.append, ahora=lambda: datetime(2026, 12, 2, 10, 0), progreso=p)
+    assert esperas(pausas) == [120, 300, 900, 1800]
+    assert fake.descargas == ["a1", "p2"] and fake.subtitulos == ["a1"] * 5
+    pj = p.eventos[p.eventos.index(("fuente", "PJ", 3)):]
+    assert sum(e[1] for e in pj if e[0] == "avanzar") == 3 and pj[-1] == ("fin", "PJ")
+
+
+def test_la_espera_sigue_en_el_nivel_alcanzado(cfg):
+    _, pausas, _ = correr(cfg, FakeCliente(fallar_subs={"a1": BLOQUEO}, temporales={("lista", "PJ"): 1}))
+    assert esperas(pausas) == [120, 300, 900, 1800, 1800]
 
 
 def test_exito_reinicia_la_espera(cfg):
