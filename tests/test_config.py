@@ -17,10 +17,13 @@ def escribir(tmp_path, texto):
 
 def test_carga_config_del_repo():
     cfg = cargar_config(REPO / "config.yaml")
-    assert cfg.anios == (2026,) and cfg.calidad_max == 720 and cfg.pausa_entre_descargas_seg == 5
+    assert cfg.anios == (2026,) and cfg.calidad_max == 720 and cfg.pausa_entre_descargas_seg == 15
     assert list(cfg.fuentes) == ["TC", "JNE", "PJ"]
     assert cfg.fuentes["TC"].excluir == ("Noticiero",)
-    assert cfg.fuentes["PJ"].incluir[2] == "prisión preventiva"
+    assert cfg.fuentes["TC"].incluir == ("Audiencia",)
+    assert {"prisión preventiva", "#EnVivo", "control de acusación"} <= set(cfg.fuentes["PJ"].incluir)
+    assert cfg.fuentes["PJ"].excluir == ("Poder Judicial Responde", "Plataforma Judicial")
+    assert "Sesión de deliberación" in cfg.fuentes["JNE"].incluir
     assert cfg.formato == "audio" and cfg.subtitulos_sin_fecha is True
     assert cfg.carpeta_salida == Path("/mnt/e/audiencias")
 

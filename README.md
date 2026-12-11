@@ -26,7 +26,7 @@ Todo se configura en `config.yaml`:
 | `formato` | `audio` (por defecto, `.m4a`, unos 58 MB por hora) o `video` (`.mp4`) |
 | `subtitulos_sin_fecha` | `true` para bajar los subtítulos de los videos sin fecha en el título (unos 1 MB cada uno). Ponlo en `false` los días de mala conexión |
 | `calidad_max` | Altura máxima del video en px (720 → 720p). Solo aplica con `formato: video` |
-| `pausa_entre_descargas_seg` | Segundos de espera entre requests a YouTube (descargas y subtítulos), para no saturarlo |
+| `pausa_entre_descargas_seg` | Segundos de espera entre requests a YouTube (descargas y subtítulos), para no saturarlo. Aparte, si YouTube bloquea (429, "not a bot") o se cae la red, el script espera 2, 5, 15 y 30 min y reintenta el mismo pedido |
 | `carpeta_salida` | Dónde se guarda todo: `/mnt/e/audiencias` (el disco `E:\audiencias` visto desde WSL). Si es relativa, se resuelve contra la carpeta del `config.yaml` |
 | `fuentes.<X>.activa` | `false` para ignorar esa fuente |
 | `fuentes.<X>.duracion_min_min` / `duracion_max_min` | Rango de duración aceptado, en minutos (inclusivo) |
@@ -50,7 +50,7 @@ uv run audiencias --config otra.yaml   # otra configuración
 
 Antes de cada corrida grande, corre primero `--dry-run`.
 
-Mientras corre muestra un spinner al listar cada canal, una barra por fuente y otra por archivo (MB, velocidad, tiempo restante), y una línea por cada audio y subtítulo (`✓` listo, `–` no disponible, `✗` error). Al final, una tabla con el resumen. Si rediriges la salida a un archivo, las barras no se animan.
+Mientras corre muestra un spinner al listar cada canal, una barra por fuente y otra por archivo (MB, velocidad, tiempo restante), y una línea por cada audio y subtítulo (`✓` listo, `–` no disponible, `✗` error). Si YouTube bloquea, avisa con `⏸` y la hora del reintento; si después de 4 reintentos sigue bloqueado, ese pedido queda como error para la próxima corrida y pasa al siguiente. Al final, una tabla con el resumen (la fila "Bloqueos" cuenta las esperas). Si rediriges la salida a un archivo, las barras no se animan.
 
 ## Cómo se filtra
 
