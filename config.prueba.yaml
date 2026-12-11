@@ -1,9 +1,11 @@
-# Config acotada para la prueba de aceptación: pocos videos, cortos y a 360p para gastar pocos datos.
+# Config acotada para la prueba de aceptación: pocos videos y cortos, para gastar pocos datos.
 # Uso: uv run audiencias --config config.prueba.yaml --dry-run   (y luego sin --dry-run)
 anios: [2026]
-calidad_max: 360
+formato: audio           # audio | video. Al cambiarlo usa otra carpeta_salida: el download archive no distingue formatos
+subtitulos_sin_fecha: true   # bajar subtítulos de los videos sin fecha en el título (~1 MB c/u)
+calidad_max: 360         # altura máxima en px; solo aplica con formato: video
 pausa_entre_descargas_seg: 5
-carpeta_salida: ./data_prueba
+carpeta_salida: /mnt/e/audiencias/prueba   # E:\audiencias\prueba
 
 fuentes:
   TC:

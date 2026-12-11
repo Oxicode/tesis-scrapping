@@ -13,7 +13,11 @@ CANALES: dict[str, str] = {
     "PJ": "UCvCLoltBg5y32b0oBG8j0EQ",
 }
 
-_CLAVES = ("anios", "calidad_max", "pausa_entre_descargas_seg", "carpeta_salida", "fuentes")
+# formato → (carpeta, extensión del archivo final)
+FORMATOS: dict[str, tuple[str, str]] = {"audio": ("audios", "m4a"), "video": ("videos", "mp4")}
+
+_CLAVES = ("anios", "formato", "subtitulos_sin_fecha", "calidad_max", "pausa_entre_descargas_seg",
+           "carpeta_salida", "fuentes")
 _CLAVES_FUENTE = ("activa", "duracion_min_min", "duracion_max_min", "incluir", "excluir")
 
 
@@ -37,6 +41,8 @@ class Config:
     pausa_entre_descargas_seg: float
     carpeta_salida: Path
     fuentes: dict[str, FuenteConfig]
+    formato: str
+    subtitulos_sin_fecha: bool
 
 
 def _cargar_fuente(nombre: str, datos: object) -> FuenteConfig:
@@ -75,6 +81,11 @@ def cargar_config(ruta: Path) -> Config:
     anios = tuple(int(a) for a in datos["anios"] or ())
     if not anios:
         raise ConfigError("anios no puede estar vacío")
+    formato = str(datos["formato"])
+    if formato not in FORMATOS:
+        raise ConfigError(f"formato debe ser audio o video, no '{formato}'")
+    if not isinstance(datos["subtitulos_sin_fecha"], bool):
+        raise ConfigError("subtitulos_sin_fecha debe ser true o false")
     if not isinstance(datos["fuentes"], dict):
         raise ConfigError("fuentes debe ser un mapa")
     fuentes = {str(n): _cargar_fuente(str(n), f) for n, f in datos["fuentes"].items()}
@@ -84,4 +95,13 @@ def cargar_config(ruta: Path) -> Config:
         pausa_entre_descargas_seg=float(datos["pausa_entre_descargas_seg"]),
         carpeta_salida=(ruta.resolve().parent / str(datos["carpeta_salida"])).resolve(),
         fuentes=fuentes,
+        formato=formato,
+        subtitulos_sin_fecha=datos["subtitulos_sin_fecha"],
     )
+
+
+def verificar_carpeta_salida(config: Config) -> None:
+    """Si E: no está montado, /mnt/e sigue existiendo vacío y se escribiría en el disco de WSL sin avisar."""
+    if not config.carpeta_salida.is_dir():
+        raise ConfigError(f"no existe carpeta_salida {config.carpeta_salida}. "
+                          "Créala, o revisa que el disco esté conectado")

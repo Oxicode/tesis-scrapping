@@ -50,7 +50,8 @@ class FakeCliente:
 def cfg(tmp_path):
     return Config(anios=(2026,), calidad_max=720, pausa_entre_descargas_seg=5, carpeta_salida=tmp_path / "data",
                   fuentes={"TC": FuenteConfig(True, 10, 60, ("Audiencia Pública",), ("Noticiero",)),
-                           "PJ": FuenteConfig(True, 10, 60, ("juicio oral",), ())})
+                           "PJ": FuenteConfig(True, 10, 60, ("juicio oral",), ())},
+                  formato="video", subtitulos_sin_fecha=False)
 
 
 def correr(cfg, cliente, **kw):

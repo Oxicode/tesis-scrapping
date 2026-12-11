@@ -1,7 +1,9 @@
 anios: [2026]            # array: se pueden agregar más años, ej. [2024, 2025, 2026]
-calidad_max: 720         # altura máxima del video en px
+formato: audio           # audio | video. Al cambiarlo usa otra carpeta_salida: el download archive no distingue formatos
+subtitulos_sin_fecha: true   # bajar subtítulos de los videos sin fecha en el título (~1 MB c/u)
+calidad_max: 720         # altura máxima en px; solo aplica con formato: video
 pausa_entre_descargas_seg: 5
-carpeta_salida: ./data
+carpeta_salida: /mnt/e/audiencias   # E:\audiencias
 
 fuentes:
   TC:
