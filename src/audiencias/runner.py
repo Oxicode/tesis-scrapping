@@ -7,9 +7,9 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from audiencias.config import CANALES, FORMATOS, Config, ConfigError
 from audiencias.csv_store import MetadataStore
@@ -59,6 +59,11 @@ class SinProgreso:
         return nullcontext(lambda bajados, total: None)
 
 
+T = TypeVar("T")
+# Ante un bloqueo de YouTube (429, "not a bot") o red caída: esperar 2, 5, 15 y 30 min y reintentar.
+ESPERAS_BLOQUEO_SEG: tuple[int, ...] = (120, 300, 900, 1800)
+
+
 @dataclass(frozen=True)
 class Pendiente:
     fuente: str
@@ -78,6 +83,7 @@ class Resumen:
     subtitulos: int = 0
     subtitulos_pendientes: int = 0   # solo en dry-run
     errores: int = 0
+    bloqueos: int = 0   # esperas por bloqueo de YouTube
     pendientes: list[Pendiente] = field(default_factory=list)
 
     @property
@@ -172,6 +178,7 @@ class _Corrida:
         self.archivados = leer_archive(config.carpeta_salida / "download_archive.txt")
         self.resumen = Resumen()
         self.intentos = 0
+        self.nivel_bloqueo = 0   # índice de la próxima espera; un pedido exitoso lo vuelve a 0
         self.cola_subtitulos: list[tuple[str, Path]] = []
 
     def _registrar(self, fila: dict[str, str]) -> None:
@@ -193,6 +200,29 @@ class _Corrida:
             self.progreso.estado("")
         self.intentos += 1
 
+    def _con_reintentos(self, accion: Callable[[], T], que: str) -> T:
+        """Si YouTube bloquea o se cae la red, espera cada vez más y reintenta el mismo pedido."""
+        reintentos = 0
+        while True:
+            try:
+                resultado = accion()
+            except ErrorYoutube as e:
+                if not e.transitorio or reintentos == len(ESPERAS_BLOQUEO_SEG):
+                    raise
+                reintentos += 1
+                espera = ESPERAS_BLOQUEO_SEG[min(self.nivel_bloqueo, len(ESPERAS_BLOQUEO_SEG) - 1)]
+                self.nivel_bloqueo += 1
+                self.resumen.bloqueos += 1
+                hora = (self.ahora() + timedelta(seconds=espera)).strftime("%H:%M")
+                log.warning("⏸ %s: %s → reintento %d/%d a las %s", que, _motivo_error(e), reintentos,
+                            len(ESPERAS_BLOQUEO_SEG), hora)
+                self.progreso.estado(f"YouTube bloqueó: reintento a las {hora}")
+                self.dormir(espera)
+                self.progreso.estado("")
+            else:
+                self.nivel_bloqueo = 0
+                return resultado
+
     def _encolar_si_faltan_subtitulos(self, fila: dict[str, str]) -> None:
         """Para filas descargado: el .srt va junto al audio o video ya bajado."""
         if fila["ruta_archivo"] and necesita_subtitulos(fila, self.config.carpeta_salida):
@@ -202,7 +232,8 @@ class _Corrida:
     def procesar_fuente(self, fuente: str) -> None:
         try:
             with self.progreso.listando(fuente):
-                videos = self.cliente.listar_canal(fuente, CANALES[fuente])
+                videos = self._con_reintentos(lambda: self.cliente.listar_canal(fuente, CANALES[fuente]),
+                                              f"lista {fuente}")
         except Exception as e:
             log.error("%s: no se pudo listar el canal: %s", fuente, e)
             self.resumen.errores += 1
@@ -278,7 +309,7 @@ class _Corrida:
         self._pausar()
         info: dict | None = None
         try:
-            info = self.cliente.extraer_info(video.video_id)
+            info = self._con_reintentos(lambda: self.cliente.extraer_info(video.video_id), f"audio {video.video_id}")
             self.resumen.pendientes.append(Pendiente(
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
                 titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado(info, self.config.formato)))
@@ -287,7 +318,8 @@ class _Corrida:
                                  veredicto.fecha_efectiva, fila["organo"], video.video_id)
             nombre = f"{destino.name}.{FORMATOS[self.config.formato][1]}"
             with self.progreso.archivo(nombre) as al_avanzar:
-                archivo = self.cliente.descargar(video.video_id, destino, al_avanzar)
+                archivo = self._con_reintentos(lambda: self.cliente.descargar(video.video_id, destino, al_avanzar),
+                                               f"audio {video.video_id}")
             fila |= {
                 "ruta_archivo": self._ruta_relativa(archivo),
                 "fecha_descarga": self.ahora().strftime("%d/%m/%Y %H:%M"),
@@ -314,7 +346,8 @@ class _Corrida:
         self.progreso.estado(f"subtítulos {video_id}")
         fila = self.store.get(video_id)
         try:
-            srt, info = self.cliente.bajar_subtitulos(video_id, destino_sin_ext)
+            srt, info = self._con_reintentos(lambda: self.cliente.bajar_subtitulos(video_id, destino_sin_ext),
+                                             f"srt {video_id}")
         except Exception as e:
             transitorio = e.transitorio if isinstance(e, ErrorYoutube) else True
             nota = f"{PREFIJO_NOTA}{_motivo_error(e)}"

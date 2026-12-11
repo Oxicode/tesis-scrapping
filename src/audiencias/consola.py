@@ -61,8 +61,10 @@ def tabla_resumen(r: Resumen) -> Table:
     tabla.add_column("")
     tabla.add_column("Cantidad", justify="right")
     for nombre, valor in (("Evaluados", r.evaluados), ("Descargados", r.descargados), ("Filtrados", r.filtrados),
-                          ("Sin fecha", r.sin_fecha), ("Subtítulos", r.subtitulos), ("Errores", r.errores)):
-        tabla.add_row(nombre, str(valor), style="red" if nombre == "Errores" and valor else None)
+                          ("Sin fecha", r.sin_fecha), ("Subtítulos", r.subtitulos), ("Bloqueos", r.bloqueos),
+                          ("Errores", r.errores)):
+        estilo = {"Errores": "red", "Bloqueos": "yellow"}.get(nombre) if valor else None
+        tabla.add_row(nombre, str(valor), style=estilo)
     return tabla
 
 

@@ -25,12 +25,19 @@ INFOS = {vid: {"upload_date": ud, "description": f"desc {vid}", "duration": dur,
 
 
 class FakeCliente:
-    def __init__(self, fallar=(), interrumpir_en=None, sin_subs=(), fallar_subs=None):
+    def __init__(self, fallar=(), interrumpir_en=None, sin_subs=(), fallar_subs=None, temporales=None):
         self.fallar, self.interrumpir_en = set(fallar), interrumpir_en
         self.sin_subs, self.fallar_subs = set(sin_subs), dict(fallar_subs or {})
+        self.temporales = dict(temporales or {})   # {(tipo, clave): veces que YouTube bloquea antes de responder}
         self.extracciones, self.descargas, self.subtitulos = [], [], []
 
+    def _bloquear_si_toca(self, tipo, clave):
+        if self.temporales.get((tipo, clave)):
+            self.temporales[(tipo, clave)] -= 1
+            raise ErrorYoutube("HTTP Error 429", transitorio=True)
+
     def listar_canal(self, fuente, channel_id):
+        self._bloquear_si_toca("lista", fuente)
         return VIDEOS.get(fuente, [])
 
     def extraer_info(self, video_id):
@@ -40,6 +47,7 @@ class FakeCliente:
         return INFOS[video_id]
 
     def descargar(self, video_id, destino_sin_ext, al_avanzar=None):
+        self._bloquear_si_toca("audio", video_id)
         if len(self.descargas) + 1 == self.interrumpir_en:
             raise KeyboardInterrupt
         self.descargas.append(video_id)
@@ -52,6 +60,7 @@ class FakeCliente:
 
     def bajar_subtitulos(self, video_id, destino_sin_ext):
         self.subtitulos.append(video_id)
+        self._bloquear_si_toca("subs", video_id)
         if video_id in self.fallar_subs:
             raise self.fallar_subs[video_id]
         if video_id in self.sin_subs:
@@ -390,3 +399,63 @@ def test_mensaje_de_audio_fallido(cfg, caplog):
     with caplog.at_level(logging.INFO, logger="audiencias.runner"):
         correr(cfg, FakeCliente(fallar={"a1"}))
     assert "✗ audio a1: ErrorYoutube: Video unavailable" in [r.getMessage() for r in caplog.records]
+
+
+def esperas(pausas):
+    """Las esperas por bloqueo, sin la pausa normal entre requests (5 s en el fixture)."""
+    return [p for p in pausas if p != 5]
+
+
+BLOQUEO = ErrorYoutube("HTTP Error 429", transitorio=True)
+
+
+def test_bloqueo_espera_y_reintenta_el_mismo_video(cfg):
+    fake = FakeCliente(temporales={("subs", "a1"): 2})
+    r, pausas, csv = correr(cfg, fake)
+    assert esperas(pausas) == [120, 300] and fake.subtitulos.count("a1") == 3
+    assert csv.get("a1")["subtitulos"] == "descargado" and r.errores == 0 and r.bloqueos == 2
+
+
+def test_bloqueo_que_no_cede_queda_error_y_sigue(cfg):
+    fake = FakeCliente(fallar_subs={"p1": BLOQUEO, "p2": BLOQUEO})
+    r, pausas, csv = correr(cfg, fake)
+    # p1 agota sus 4 reintentos; p2 viene enseguida y arranca en la espera más larga.
+    assert esperas(pausas) == [120, 300, 900, 1800] + [1800] * 4
+    assert fake.subtitulos.count("p1") == 5 and fake.subtitulos.count("p2") == 5
+    assert (csv.get("p1")["subtitulos"], csv.get("p2")["subtitulos"]) == ("error", "error")
+    assert csv.get("p2")["estado"] == "descargado" and r.errores == 2 and r.bloqueos == 8
+
+
+def test_exito_reinicia_la_espera(cfg):
+    _, pausas, _ = correr(cfg, FakeCliente(temporales={("subs", "p1"): 1, ("subs", "p2"): 1}))
+    assert esperas(pausas) == [120, 120]
+
+
+def test_bloqueo_en_descarga_reintenta(cfg):
+    p, pausas, fake = FakeProgreso(), [], FakeCliente(temporales={("audio", "a1"): 1})
+    r = ejecutar(cfg, fake, dormir=pausas.append, ahora=lambda: datetime(2026, 12, 2, 10, 0), progreso=p)
+    assert esperas(pausas) == [120] and fake.descargas.count("a1") == 1 and r.errores == 0
+    assert p.eventos.count(("archivo", "2026-11-24_Pleno_a1.m4a")) == 1
+    assert MetadataStore(cfg.carpeta_salida / "metadata.csv").get("a1")["estado"] == "descargado"
+
+
+def test_listado_bloqueado_reintenta(cfg):
+    fake = FakeCliente(temporales={("lista", "TC"): 1})
+    r, pausas, _ = correr(cfg, fake)
+    assert esperas(pausas) == [120] and "a1" in fake.descargas and r.errores == 0
+
+
+def test_error_permanente_no_espera(cfg):
+    r, pausas, _ = correr(cfg, FakeCliente(fallar={"a1"}))
+    assert esperas(pausas) == [] and r.bloqueos == 0 and r.errores == 1
+
+
+def test_mensaje_de_bloqueo(cfg, caplog):
+    p = FakeProgreso()
+    with caplog.at_level(logging.INFO, logger="audiencias.runner"):
+        ejecutar(cfg, FakeCliente(temporales={("subs", "a1"): 1, ("lista", "PJ"): 1}), dormir=lambda s: None,
+                 ahora=lambda: datetime(2026, 12, 2, 10, 0), progreso=p)
+    avisos = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert "⏸ srt a1: ErrorYoutube: HTTP Error 429 → reintento 1/4 a las 10:02" in avisos
+    assert "⏸ lista PJ: ErrorYoutube: HTTP Error 429 → reintento 1/4 a las 10:02" in avisos
+    assert ("estado", "YouTube bloqueó: reintento a las 10:02") in p.eventos

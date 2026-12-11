@@ -33,9 +33,10 @@ def test_tabla_dry_run_no_interpreta_markup():
 
 def test_tabla_resumen():
     c = consola_falsa(terminal=False)
-    c.print(tabla_resumen(Resumen(evaluados=5, descargados=2, subtitulos=3)))
+    c.print(tabla_resumen(Resumen(evaluados=5, descargados=2, subtitulos=3, bloqueos=4)))
     lineas = c.file.getvalue().splitlines()
     assert any("Descargados" in l and " 2 " in l for l in lineas)
+    assert any("Bloqueos" in l and " 4 " in l for l in lineas)
     assert any("Subtítulos" in l and " 3 " in l for l in lineas)
 
 
