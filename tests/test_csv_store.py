@@ -5,7 +5,8 @@ def fila(vid, **kw):
 
 def test_columnas_en_orden_de_la_spec():
     assert COLUMNAS == ("fuente", "video_id", "url", "titulo", "fecha_audiencia", "fecha_publicacion", "organo",
-                        "duracion_seg", "descripcion", "ruta_archivo", "fecha_descarga", "estado", "motivo")
+                        "duracion_seg", "descripcion", "ruta_archivo", "subtitulos", "ruta_subtitulos",
+                        "fecha_descarga", "estado", "motivo")
 
 def test_guarda_con_bom_y_relee_texto_dificil(tmp_path):
     s = MetadataStore(tmp_path / "m.csv")
@@ -33,3 +34,9 @@ def test_guardar_no_deja_temporales(tmp_path):
     s.upsert(fila("a"))
     s.guardar()
     assert [p.name for p in (tmp_path / "sub").iterdir()] == ["m.csv"]
+
+def test_csv_viejo_sin_columnas_nuevas(tmp_path):
+    viejas = [c for c in COLUMNAS if c not in ("subtitulos", "ruta_subtitulos")]
+    (tmp_path / "m.csv").write_text(",".join(viejas) + "\nTC,a,,,,,,,,videos/x.mp4,,descargado,\n", encoding="utf-8-sig")
+    f = MetadataStore(tmp_path / "m.csv").get("a")
+    assert (f["ruta_archivo"], f["estado"], f["subtitulos"], f["ruta_subtitulos"]) == ("videos/x.mp4", "descargado", "", "")

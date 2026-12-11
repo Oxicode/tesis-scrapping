@@ -7,7 +7,7 @@ import pytest
 from audiencias.config import Config, FuenteConfig
 from audiencias.csv_store import MetadataStore
 from audiencias.filtros import VideoPlano
-from audiencias.runner import ejecutar, ruta_video
+from audiencias.runner import ejecutar, nota_subtitulos, ruta_media, unir_motivo
 from audiencias.youtube import ErrorYoutube
 
 VIDEOS = {
@@ -23,9 +23,10 @@ INFOS = {vid: {"upload_date": ud, "description": f"desc {vid}", "duration": dur,
 
 
 class FakeCliente:
-    def __init__(self, fallar=(), interrumpir_en=None):
+    def __init__(self, fallar=(), interrumpir_en=None, sin_subs=(), fallar_subs=None):
         self.fallar, self.interrumpir_en = set(fallar), interrumpir_en
-        self.extracciones, self.descargas = [], []
+        self.sin_subs, self.fallar_subs = set(sin_subs), dict(fallar_subs or {})
+        self.extracciones, self.descargas, self.subtitulos = [], [], []
 
     def listar_canal(self, fuente, channel_id):
         return VIDEOS.get(fuente, [])
@@ -40,10 +41,21 @@ class FakeCliente:
         if len(self.descargas) + 1 == self.interrumpir_en:
             raise KeyboardInterrupt
         self.descargas.append(video_id)
-        mp4 = Path(f"{destino_sin_ext}.mp4")
-        mp4.parent.mkdir(parents=True, exist_ok=True)
-        mp4.write_bytes(b"x")
-        return mp4
+        m4a = Path(f"{destino_sin_ext}.m4a")
+        m4a.parent.mkdir(parents=True, exist_ok=True)
+        m4a.write_bytes(b"x")
+        return m4a
+
+    def bajar_subtitulos(self, video_id, destino_sin_ext):
+        self.subtitulos.append(video_id)
+        if video_id in self.fallar_subs:
+            raise self.fallar_subs[video_id]
+        if video_id in self.sin_subs:
+            return None, INFOS[video_id]
+        srt = Path(f"{destino_sin_ext}.es.srt")
+        srt.parent.mkdir(parents=True, exist_ok=True)
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhola\n")
+        return srt, INFOS[video_id]
 
 
 @pytest.fixture
@@ -51,7 +63,7 @@ def cfg(tmp_path):
     return Config(anios=(2026,), calidad_max=720, pausa_entre_descargas_seg=5, carpeta_salida=tmp_path / "data",
                   fuentes={"TC": FuenteConfig(True, 10, 60, ("Audiencia Pública",), ("Noticiero",)),
                            "PJ": FuenteConfig(True, 10, 60, ("juicio oral",), ())},
-                  formato="video", subtitulos_sin_fecha=False)
+                  formato="audio", subtitulos_sin_fecha=True)
 
 
 def correr(cfg, cliente, **kw):
@@ -60,42 +72,156 @@ def correr(cfg, cliente, **kw):
     return r, pausas, MetadataStore(cfg.carpeta_salida / "metadata.csv")
 
 
+def marcar(cfg, video_id, **cambios):
+    """Edita una fila del CSV como lo haría el usuario o la otra IA."""
+    csv = MetadataStore(cfg.carpeta_salida / "metadata.csv")
+    csv.upsert(csv.get(video_id) | cambios)
+    csv.guardar()
+
+
 def test_corrida_completa(cfg):
     fake = FakeCliente()
     r, pausas, csv = correr(cfg, fake)
     assert fake.descargas == ["a1", "p2"] and r.descargados == 2 and r.filtrados == 2 and len(csv) == 5
     a1 = csv.get("a1")
     assert (a1["estado"], a1["ruta_archivo"], a1["fecha_audiencia"], a1["organo"]) == (
-        "descargado", "videos/TC/2026/2026-11-24_Pleno_a1.mp4", "24/11/2026", "Pleno")
+        "descargado", "audios/TC/2026/2026-11-24_Pleno_a1.m4a", "24/11/2026", "Pleno")
     assert (a1["url"], a1["fecha_descarga"], a1["fecha_publicacion"], a1["descripcion"], a1["duracion_seg"]) == (
         "https://www.youtube.com/watch?v=a1", "02/12/2026 10:00", "24/11/2026", "desc a1", "1800")
-    assert csv.get("p2")["ruta_archivo"] == "videos/PJ/2026/2026-10-15_p2.mp4"
+    assert csv.get("p2")["ruta_archivo"] == "audios/PJ/2026/2026-10-15_p2.m4a"
     assert csv.get("a2")["motivo"] == "título con keyword excluida: Noticiero"
     assert csv.get("a3")["motivo"] == "duración 309.7 min fuera de [10, 60]"
     assert fake.extracciones == ["a1", "p2"]   # solo se pide metadata de lo que se descarga
-    assert pausas == [5]
+    # bajar a1, subtítulos a1 | bajar p2, subtítulos p1, subtítulos p2: pausa antes de cada request menos el primero
+    assert fake.subtitulos == ["a1", "p1", "p2"]
+    assert pausas == [5, 5, 5, 5]
 
 
-def test_sin_fecha_queda_marcado_sin_pedir_metadata(cfg):
+def test_formato_video_guarda_mp4_en_videos(cfg):
+    class FakeVideo(FakeCliente):
+        def descargar(self, video_id, destino_sin_ext):
+            mp4 = Path(f"{destino_sin_ext}.mp4")
+            mp4.parent.mkdir(parents=True, exist_ok=True)
+            mp4.write_bytes(b"x")
+            return mp4
+    _, _, csv = correr(replace(cfg, formato="video"), FakeVideo())
+    assert csv.get("a1")["ruta_archivo"] == "videos/TC/2026/2026-11-24_Pleno_a1.mp4"
+    assert csv.get("a1")["ruta_subtitulos"] == "videos/TC/2026/2026-11-24_Pleno_a1.es.srt"
+
+
+def test_sin_fecha_no_pide_metadata_de_descarga(cfg):
     fake = FakeCliente()
     r, _, csv = correr(cfg, fake)
     p1 = csv.get("p1")
     assert (p1["estado"], p1["motivo"], p1["fecha_audiencia"], p1["ruta_archivo"]) == (
         "sin_fecha", "sin fecha en el título", "", "")
-    assert "p1" not in fake.extracciones and r.sin_fecha == 1
+    assert "p1" not in fake.extracciones and "p1" in fake.subtitulos and r.sin_fecha == 1
+
+
+def test_subtitulos_de_audio_y_de_sin_fecha(cfg):
+    r, _, csv = correr(cfg, FakeCliente())
+    a1, p1 = csv.get("a1"), csv.get("p1")
+    assert (a1["subtitulos"], a1["ruta_subtitulos"]) == ("descargado", "audios/TC/2026/2026-11-24_Pleno_a1.es.srt")
+    assert (p1["estado"], p1["subtitulos"], p1["ruta_subtitulos"], p1["motivo"]) == (
+        "sin_fecha", "descargado", "subtitulos_sin_fecha/PJ/p1.es.srt", "sin fecha en el título")
+    assert (p1["fecha_publicacion"], p1["descripcion"], p1["fecha_audiencia"]) == ("20/10/2026", "desc p1", "")
+    assert r.subtitulos == 3
+
+
+def test_subtitulos_sin_fecha_apagado(cfg):
+    fake = FakeCliente()
+    _, _, csv = correr(replace(cfg, subtitulos_sin_fecha=False), fake)
+    assert fake.subtitulos == ["a1", "p2"] and csv.get("p1")["subtitulos"] == ""
+
+
+def test_segunda_corrida_no_repide_subtitulos(cfg):
+    correr(cfg, FakeCliente())
+    fake2 = FakeCliente()
+    correr(cfg, fake2)
+    assert fake2.subtitulos == []
+
+
+def test_no_disponible_no_se_reintenta_y_conserva_la_nota(cfg):
+    correr(cfg, FakeCliente(sin_subs={"p1"}))
+    fake2 = FakeCliente()
+    _, _, csv = correr(cfg, fake2)
+    assert "p1" not in fake2.subtitulos
+    assert (csv.get("p1")["subtitulos"], csv.get("p1")["motivo"]) == (
+        "no_disponible", "sin fecha en el título | subtítulos: sin subtítulos en español")
+
+
+def test_borrar_la_celda_fuerza_reintento(cfg):
+    correr(cfg, FakeCliente(sin_subs={"p1"}))
+    marcar(cfg, "p1", subtitulos="")
+    fake2 = FakeCliente()
+    _, _, csv = correr(cfg, fake2)
+    assert "p1" in fake2.subtitulos
+    assert (csv.get("p1")["subtitulos"], csv.get("p1")["motivo"]) == ("descargado", "sin fecha en el título")
+
+
+def test_error_transitorio_se_reintenta_y_no_pierde_el_audio(cfg):
+    r, _, csv = correr(cfg, FakeCliente(
+        fallar_subs={"a1": ErrorYoutube("HTTP Error 429: Too Many Requests", transitorio=True)}))
+    a1 = csv.get("a1")
+    assert (a1["estado"], a1["ruta_archivo"], a1["subtitulos"]) == (
+        "descargado", "audios/TC/2026/2026-11-24_Pleno_a1.m4a", "error")
+    assert a1["motivo"] == "subtítulos: ErrorYoutube: HTTP Error 429: Too Many Requests" and r.errores == 1
+    fake2 = FakeCliente()
+    _, _, csv2 = correr(cfg, fake2)
+    assert fake2.descargas == [] and "a1" in fake2.subtitulos
+    assert (csv2.get("a1")["subtitulos"], csv2.get("a1")["motivo"]) == ("descargado", "")
+
+
+def test_error_inesperado_cuenta_como_error(cfg):
+    r, _, csv = correr(cfg, FakeCliente(fallar_subs={"p1": OSError("disco lleno")}))
+    assert (csv.get("p1")["subtitulos"], csv.get("p1")["motivo"]) == (
+        "error", "sin fecha en el título | subtítulos: OSError: disco lleno")
+    assert r.errores == 1
+
+
+def test_error_permanente_queda_no_disponible(cfg):
+    r, _, csv = correr(cfg, FakeCliente(fallar_subs={"p1": ErrorYoutube("Private video", transitorio=False)}))
+    assert csv.get("p1")["subtitulos"] == "no_disponible" and r.errores == 0
+
+
+def test_srt_borrado_se_vuelve_a_pedir(cfg):
+    correr(cfg, FakeCliente())
+    (cfg.carpeta_salida / "audios/TC/2026/2026-11-24_Pleno_a1.es.srt").unlink()
+    fake2 = FakeCliente()
+    correr(cfg, fake2)
+    assert fake2.subtitulos == ["a1"] and fake2.descargas == []
+
+
+def test_srt_se_pide_junto_a_un_mp4_viejo(cfg):
+    cfg.carpeta_salida.mkdir(parents=True)
+    csv = MetadataStore(cfg.carpeta_salida / "metadata.csv")
+    csv.upsert({"fuente": "TC", "video_id": "a1", "estado": "descargado",
+                "ruta_archivo": "videos/TC/2026/2026-11-24_Pleno_a1.mp4"})
+    csv.guardar()
+    fake = FakeCliente()
+    _, _, csv2 = correr(cfg, fake)
+    assert "a1" in fake.subtitulos and "a1" not in fake.descargas
+    assert csv2.get("a1")["ruta_subtitulos"] == "videos/TC/2026/2026-11-24_Pleno_a1.es.srt"
 
 
 def test_fecha_completada_por_otro_proceso_se_usa(cfg):
     correr(cfg, FakeCliente())
-    csv = MetadataStore(cfg.carpeta_salida / "metadata.csv")
-    csv.upsert(csv.get("p1") | {"fecha_audiencia": "20/10/2026"})   # lo que haría la otra IA
-    csv.guardar()
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")   # lo que haría la otra IA
     fake2 = FakeCliente()
     _, _, csv2 = correr(cfg, fake2)
     p1 = csv2.get("p1")
     assert fake2.descargas == ["p1"]
     assert (p1["estado"], p1["fecha_audiencia"], p1["ruta_archivo"]) == (
-        "descargado", "20/10/2026", "videos/PJ/2026/2026-10-20_p1.mp4")
+        "descargado", "20/10/2026", "audios/PJ/2026/2026-10-20_p1.m4a")
+
+
+def test_sin_fecha_que_se_descarga_rebaja_el_srt_junto_al_audio(cfg):
+    correr(cfg, FakeCliente())
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")
+    fake2 = FakeCliente()
+    _, _, csv2 = correr(cfg, fake2)
+    assert fake2.descargas == ["p1"] and fake2.subtitulos == ["p1"]
+    assert csv2.get("p1")["ruta_subtitulos"] == "audios/PJ/2026/2026-10-20_p1.es.srt"
 
 
 def test_segunda_corrida_no_descarga_ni_duplica(cfg):
@@ -106,18 +232,21 @@ def test_segunda_corrida_no_descarga_ni_duplica(cfg):
 
 
 def test_error_no_detiene_la_corrida(cfg):
-    r, _, csv = correr(cfg, FakeCliente(fallar={"a1"}))
+    fake = FakeCliente(fallar={"a1"})
+    r, _, csv = correr(cfg, fake)
     assert (csv.get("a1")["estado"], csv.get("a1")["motivo"]) == ("error", "ErrorYoutube: Video unavailable")
     assert csv.get("p2")["estado"] == "descargado" and r.errores == 1
+    assert "a1" not in fake.subtitulos
 
 
 def test_dry_run_no_escribe_ni_pide_metadata(cfg):
     fake = FakeCliente()
     r, _, _ = correr(cfg, fake, dry_run=True)
     assert [p.video_id for p in r.pendientes] == ["a1", "p2"]
-    assert r.horas == 1.0 and r.gb == pytest.approx(0.432)   # 3600 s a 120 KB/s
-    assert r.sin_fecha == 1
-    assert fake.descargas == [] and fake.extracciones == [] and not cfg.carpeta_salida.exists()
+    assert r.horas == 1.0 and r.gb == pytest.approx(0.0576)   # 3600 s de audio a 16 000 B/s
+    assert r.sin_fecha == 1 and r.subtitulos_pendientes == 3
+    assert fake.descargas == [] and fake.extracciones == [] and fake.subtitulos == []
+    assert not cfg.carpeta_salida.exists()
 
 
 def test_reevalua_filtrados_si_cambia_la_config(cfg):
@@ -131,7 +260,8 @@ def test_reevalua_filtrados_si_cambia_la_config(cfg):
 def test_interrupcion_conserva_lo_ya_descargado(cfg):
     with pytest.raises(KeyboardInterrupt):
         correr(cfg, FakeCliente(interrumpir_en=2))
-    assert MetadataStore(cfg.carpeta_salida / "metadata.csv").get("a1")["estado"] == "descargado"
+    a1 = MetadataStore(cfg.carpeta_salida / "metadata.csv").get("a1")
+    assert (a1["estado"], a1["subtitulos"]) == ("descargado", "descargado")
 
 
 def test_fuente_unica(cfg):
@@ -144,12 +274,30 @@ def test_video_en_archive_se_marca_sin_descargar(cfg):
     (cfg.carpeta_salida / "download_archive.txt").write_text("youtube a1\n")
     fake = FakeCliente()
     _, _, csv = correr(cfg, fake)
-    assert "a1" not in fake.descargas
-    assert (csv.get("a1")["estado"], csv.get("a1")["ruta_archivo"]) == (
-        "descargado", "videos/TC/2026/2026-11-24_Pleno_a1.mp4")
+    assert "a1" not in fake.descargas and "a1" in fake.subtitulos
+    assert (csv.get("a1")["estado"], csv.get("a1")["ruta_archivo"], csv.get("a1")["ruta_subtitulos"]) == (
+        "descargado", "audios/TC/2026/2026-11-24_Pleno_a1.m4a", "audios/TC/2026/2026-11-24_Pleno_a1.es.srt")
 
 
-def test_ruta_video():
-    assert ruta_video(Path("/d"), "TC", date(2026, 11, 24), "Sala Primera", "abc") == \
-        Path("/d/videos/TC/2026/2026-11-24_Sala-Primera_abc")
-    assert ruta_video(Path("/d"), "PJ", date(2025, 10, 24), "", "xyz") == Path("/d/videos/PJ/2025/2025-10-24_xyz")
+def test_ruta_media():
+    assert ruta_media(Path("/d"), "audio", "TC", date(2026, 11, 24), "Sala Primera", "abc") == \
+        Path("/d/audios/TC/2026/2026-11-24_Sala-Primera_abc")
+    assert ruta_media(Path("/d"), "video", "PJ", date(2025, 10, 24), "", "xyz") == Path("/d/videos/PJ/2025/2025-10-24_xyz")
+
+
+@pytest.mark.parametrize("motivo,nota,esperado", [
+    ("sin fecha en el título", "subtítulos: x", "sin fecha en el título | subtítulos: x"),
+    ("", "subtítulos: x", "subtítulos: x"),
+    ("a | subtítulos: viejo", "subtítulos: nuevo", "a | subtítulos: nuevo"),
+    ("a | subtítulos: viejo", "", "a"),
+    ("subtítulos: viejo", "", ""),
+    ("a", "", "a"),
+])
+def test_unir_motivo(motivo, nota, esperado):
+    assert unir_motivo(motivo, nota) == esperado
+
+
+def test_nota_subtitulos():
+    assert nota_subtitulos("a | subtítulos: x") == "subtítulos: x"
+    assert nota_subtitulos("subtítulos: x") == "subtítulos: x"
+    assert nota_subtitulos("a") == ""

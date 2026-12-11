@@ -8,7 +8,8 @@ from pathlib import Path
 
 COLUMNAS: tuple[str, ...] = (
     "fuente", "video_id", "url", "titulo", "fecha_audiencia", "fecha_publicacion", "organo",
-    "duracion_seg", "descripcion", "ruta_archivo", "fecha_descarga", "estado", "motivo",
+    "duracion_seg", "descripcion", "ruta_archivo", "subtitulos", "ruta_subtitulos", "fecha_descarga", "estado",
+    "motivo",
 )
 
 
