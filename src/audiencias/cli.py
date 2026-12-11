@@ -34,7 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     try:
         config = cargar_config(args.config)
-        cliente = YoutubeCliente(config.calidad_max, config.carpeta_salida / "download_archive.txt")
+        cliente = YoutubeCliente(config.formato, config.calidad_max, config.carpeta_salida / "download_archive.txt")
         resumen = ejecutar(config, cliente, fuente=args.fuente, dry_run=args.dry_run)
     except ConfigError as e:
         print(f"Error de configuración: {e}", file=sys.stderr)

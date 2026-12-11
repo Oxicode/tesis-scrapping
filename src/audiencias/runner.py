@@ -163,14 +163,15 @@ class _Corrida:
             # Sin requests extra: el tamaño se estima con la duración.
             self.resumen.pendientes.append(Pendiente(
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
-                titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado({"duration": duracion})))
+                titulo=video.titulo, duracion_seg=duracion,
+                bytes_estimados=tamano_estimado({"duration": duracion}, self.config.formato)))
             return
         info: dict | None = None
         try:
             info = self.cliente.extraer_info(video.video_id)
             self.resumen.pendientes.append(Pendiente(
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
-                titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado(info)))
+                titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado(info, self.config.formato)))
             fila = _fila_base(video, previa, info)
             destino = ruta_video(self.config.carpeta_salida, video.fuente, veredicto.fecha_efectiva,
                                  fila["organo"], video.video_id)

@@ -3,21 +3,37 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import yt_dlp
 from yt_dlp.utils import YoutubeDLError
 
+from audiencias.config import FORMATOS
 from audiencias.filtros import VideoPlano
 
 log = logging.getLogger(__name__)
 
 PESTANAS = ("streams", "videos")
-BYTES_POR_SEG_720P = 120_000
+BYTES_POR_SEG: dict[str, int] = {"audio": 16_000, "video": 120_000}   # audio m4a 128 kbps, video 720p
+FORMATO_AUDIO = "ba[ext=m4a]/ba"
+# Fallos que se arreglan solos esperando: bloqueo de YouTube o red caída.
+_TRANSITORIOS = re.compile(r"http error (429|5\d\d)|not a bot|timed out|connection|temporary failure"
+                           r"|network is unreachable", re.IGNORECASE)
+
+
+def es_transitorio(mensaje: str) -> bool:
+    return bool(_TRANSITORIOS.search(mensaje))
 
 
 class ErrorYoutube(Exception):
-    pass
+    def __init__(self, mensaje: str, transitorio: bool = False) -> None:
+        super().__init__(mensaje)
+        self.transitorio = transitorio
+
+
+def _envolver(e: YoutubeDLError) -> ErrorYoutube:
+    return ErrorYoutube(str(e), transitorio=es_transitorio(str(e)))
 
 
 class _LoggerYtdlp:
@@ -42,7 +58,7 @@ def formato(calidad_max: int) -> str:
     return f"bv*[height<={h}][ext=mp4]+ba[ext=m4a]/b[height<={h}][ext=mp4]/bv*[height<={h}]+ba/b[height<={h}]"
 
 
-def opciones_base(calidad_max: int) -> dict:
+def opciones_base() -> dict:
     return {
         "quiet": True,
         "noprogress": True,
@@ -50,9 +66,14 @@ def opciones_base(calidad_max: int) -> dict:
         # Sin lang=es YouTube devuelve algunos títulos traducidos al inglés y el filtro de keywords falla.
         "extractor_args": {"youtube": {"lang": ["es"]}},
         "js_runtimes": {"node": {}},
-        "format": formato(calidad_max),
-        "merge_output_format": "mp4",
     }
+
+
+def opciones_formato(formato_salida: str, calidad_max: int) -> dict:
+    if formato_salida == "audio":
+        return {"format": FORMATO_AUDIO,
+                "postprocessors": [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]}
+    return {"format": formato(calidad_max), "merge_output_format": "mp4"}
 
 
 def leer_archive(ruta: Path) -> set[str]:
@@ -66,27 +87,31 @@ def leer_archive(ruta: Path) -> set[str]:
     return ids
 
 
-def tamano_estimado(info: dict) -> int:
+def tamano_estimado(info: dict, formato_salida: str) -> int:
     if tamano := info.get("filesize") or info.get("filesize_approx"):
         return int(tamano)
     suma = sum(f.get("filesize") or f.get("filesize_approx") or 0 for f in info.get("requested_formats") or ())
     if suma:
         return int(suma)
-    return int((info.get("duration") or 0) * BYTES_POR_SEG_720P)
+    return int((info.get("duration") or 0) * BYTES_POR_SEG[formato_salida])
 
 
 class YoutubeCliente:
-    def __init__(self, calidad_max: int, archivo_descargas: Path) -> None:
+    def __init__(self, formato_salida: str, calidad_max: int, archivo_descargas: Path) -> None:
+        self.formato_salida = formato_salida
         self.calidad_max = calidad_max
         self.archivo_descargas = Path(archivo_descargas)
 
+    def _opciones_media(self) -> dict:
+        return opciones_base() | opciones_formato(self.formato_salida, self.calidad_max)
+
     def _extraer_flat(self, url: str) -> dict:
-        opciones = opciones_base(self.calidad_max) | {"extract_flat": "in_playlist", "skip_download": True}
+        opciones = opciones_base() | {"extract_flat": "in_playlist", "skip_download": True}
         try:
             with yt_dlp.YoutubeDL(opciones) as ydl:
                 return ydl.extract_info(url, download=False) or {}
         except YoutubeDLError as e:
-            raise ErrorYoutube(str(e)) from e
+            raise _envolver(e) from e
 
     def listar_canal(self, fuente: str, channel_id: str) -> list[VideoPlano]:
         videos: dict[str, VideoPlano] = {}
@@ -116,15 +141,15 @@ class YoutubeCliente:
 
     def extraer_info(self, video_id: str) -> dict:
         try:
-            with yt_dlp.YoutubeDL(opciones_base(self.calidad_max)) as ydl:
+            with yt_dlp.YoutubeDL(self._opciones_media()) as ydl:
                 info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
                 return ydl.sanitize_info(info)
         except YoutubeDLError as e:
-            raise ErrorYoutube(str(e)) from e
+            raise _envolver(e) from e
 
     def descargar(self, video_id: str, destino_sin_ext: Path) -> Path:
         destino_sin_ext.parent.mkdir(parents=True, exist_ok=True)
-        opciones = opciones_base(self.calidad_max) | {
+        opciones = self._opciones_media() | {
             "outtmpl": {"default": f"{destino_sin_ext}.%(ext)s"},
             "writeinfojson": True,
             "download_archive": str(self.archivo_descargas),
@@ -133,8 +158,30 @@ class YoutubeCliente:
             with yt_dlp.YoutubeDL(opciones) as ydl:
                 ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
         except YoutubeDLError as e:
-            raise ErrorYoutube(str(e)) from e
-        mp4 = Path(f"{destino_sin_ext}.mp4")
-        if not mp4.exists():
-            raise ErrorYoutube("no se generó el mp4")
-        return mp4
+            raise _envolver(e) from e
+        ext = FORMATOS[self.formato_salida][1]
+        archivo = Path(f"{destino_sin_ext}.{ext}")
+        if not archivo.exists():
+            raise ErrorYoutube(f"no se generó el {ext}")
+        return archivo
+
+    def bajar_subtitulos(self, video_id: str, destino_sin_ext: Path) -> tuple[Path | None, dict]:
+        """Subtítulos en español sin bajar la media. Devuelve (None, info) si el video no los tiene."""
+        destino_sin_ext.parent.mkdir(parents=True, exist_ok=True)
+        opciones = opciones_base() | {
+            "skip_download": True,
+            "ignore_no_formats_error": True,
+            "writesubtitles": True,       # si el canal subió subtítulos en español, ganan sobre los automáticos
+            "writeautomaticsub": True,
+            "subtitleslangs": ["es"],
+            "subtitlesformat": "srt/best",
+            "outtmpl": {"default": f"{destino_sin_ext}.%(ext)s"},
+        }
+        try:
+            with yt_dlp.YoutubeDL(opciones) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+                info = ydl.sanitize_info(info) or {}
+        except YoutubeDLError as e:
+            raise _envolver(e) from e
+        srt = Path(f"{destino_sin_ext}.es.srt")
+        return (srt if srt.exists() else None), info

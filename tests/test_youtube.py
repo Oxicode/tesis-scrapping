@@ -1,17 +1,31 @@
+from pathlib import Path
+
 import pytest
+from yt_dlp.utils import DownloadError
+
+from audiencias import youtube
 from audiencias.filtros import VideoPlano
-from audiencias.youtube import ErrorYoutube, YoutubeCliente, leer_archive, opciones_base, tamano_estimado
+from audiencias.youtube import (ErrorYoutube, YoutubeCliente, es_transitorio, leer_archive, opciones_base,
+                                opciones_formato, tamano_estimado)
 
 def test_opciones_base_fuerzan_espanol_y_node():
-    o = opciones_base(720)
+    o = opciones_base()
     assert o["extractor_args"]["youtube"]["lang"] == ["es"]
     assert "node" in o["js_runtimes"]
-    assert o["merge_output_format"] == "mp4"
-    assert o["format"] == ("bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]"
+    assert "format" not in o and "merge_output_format" not in o
+
+def test_opciones_formato():
+    v = opciones_formato("video", 720)
+    assert v["merge_output_format"] == "mp4"
+    assert v["format"] == ("bv*[height<=720][ext=mp4]+ba[ext=m4a]/b[height<=720][ext=mp4]"
                            "/bv*[height<=720]+ba/b[height<=720]")
+    a = opciones_formato("audio", 720)
+    assert a["format"] == "ba[ext=m4a]/ba"
+    assert a["postprocessors"] == [{"key": "FFmpegExtractAudio", "preferredcodec": "m4a"}]
+    assert "merge_output_format" not in a
 
 def cliente_con(monkeypatch, tmp_path, tabs):
-    c = YoutubeCliente(720, tmp_path / "a.txt")
+    c = YoutubeCliente("audio", 720, tmp_path / "a.txt")
     urls = []
     def fake(url):
         urls.append(url)
@@ -48,6 +62,97 @@ def test_leer_archive(tmp_path):
     assert leer_archive(tmp_path / "no.txt") == set()
 
 def test_tamano_estimado():
-    assert tamano_estimado({"filesize_approx": 10}) == 10
-    assert tamano_estimado({"requested_formats": [{"filesize": 3}, {"filesize_approx": 4}]}) == 7
-    assert tamano_estimado({"duration": 10}) == 1_200_000
+    assert tamano_estimado({"filesize_approx": 10}, "video") == 10
+    assert tamano_estimado({"requested_formats": [{"filesize": 3}, {"filesize_approx": 4}]}, "video") == 7
+
+def test_tamano_estimado_por_formato():
+    assert tamano_estimado({"duration": 10}, "audio") == 160_000
+    assert tamano_estimado({"duration": 10}, "video") == 1_200_000
+
+@pytest.mark.parametrize("msg,esperado", [
+    ("HTTP Error 429: Too Many Requests", True),
+    ("HTTP Error 503: Service Unavailable", True),
+    ("Sign in to confirm you’re not a bot. Use --cookies", True),
+    ("The read operation timed out", True),
+    ("[Errno 104] Connection reset by peer", True),
+    ("[Errno -3] Temporary failure in name resolution", True),
+    ("Private video. Sign in if you've been granted access to this video", False),
+    ("Video unavailable", False),
+    ("Join this channel to get access to members-only content", False),
+    ("Sign in to confirm your age. This video may be inappropriate for some users.", False),
+])
+def test_es_transitorio(msg, esperado):
+    assert es_transitorio(msg) is esperado
+
+def test_error_youtube_str_es_solo_el_mensaje():
+    e = ErrorYoutube("HTTP Error 429", transitorio=True)
+    assert str(e) == "HTTP Error 429" and e.transitorio is True
+    assert ErrorYoutube("x").transitorio is False
+
+class _FakeYDL:
+    def __init__(self, escribe, info, error):
+        self.escribe, self.info, self.error, self.opciones = escribe, info, error, None
+
+    def __call__(self, opciones):
+        self.opciones = opciones
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def extract_info(self, url, download=False):
+        if self.error:
+            raise self.error
+        base = self.opciones["outtmpl"]["default"].replace(".%(ext)s", "")
+        for sufijo in self.escribe:
+            Path(base + sufijo).write_bytes(b"x")
+        return self.info
+
+    def sanitize_info(self, info):
+        return info
+
+def instalar_fake(monkeypatch, escribe=(), info=None, error=None):
+    fake = _FakeYDL(escribe, info or {}, error)
+    monkeypatch.setattr(youtube.yt_dlp, "YoutubeDL", fake)
+    return fake
+
+def test_bajar_subtitulos_opciones_y_ruta(monkeypatch, tmp_path):
+    fake = instalar_fake(monkeypatch, escribe=[".es.srt"], info={"upload_date": "20261020", "description": "d"})
+    ruta, info = YoutubeCliente("audio", 720, tmp_path / "a.txt").bajar_subtitulos("p1", tmp_path / "s" / "p1")
+    assert ruta == tmp_path / "s" / "p1.es.srt" and info["upload_date"] == "20261020"
+    o = fake.opciones
+    assert (o["skip_download"], o["writesubtitles"], o["writeautomaticsub"]) == (True, True, True)
+    assert o["subtitleslangs"] == ["es"] and o["subtitlesformat"] == "srt/best"
+    assert o["outtmpl"] == {"default": f"{tmp_path / 's' / 'p1'}.%(ext)s"}
+    assert "postprocessors" not in o and "download_archive" not in o
+    assert o["ignore_no_formats_error"] is True   # sin formatos descargables igual se pueden leer los subtítulos
+    assert o["extractor_args"]["youtube"]["lang"] == ["es"]
+
+def test_bajar_subtitulos_sin_subtitulos_devuelve_none(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, escribe=[], info={})
+    assert YoutubeCliente("audio", 720, tmp_path / "a.txt").bajar_subtitulos("p1", tmp_path / "p1")[0] is None
+
+def test_bajar_subtitulos_error_transitorio(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, error=DownloadError(
+        "Unable to download video subtitles for 'es': HTTP Error 429: Too Many Requests"))
+    with pytest.raises(ErrorYoutube) as e:
+        YoutubeCliente("audio", 720, tmp_path / "a.txt").bajar_subtitulos("p1", tmp_path / "p1")
+    assert e.value.transitorio is True
+
+def test_descargar_audio_devuelve_m4a(monkeypatch, tmp_path):
+    fake = instalar_fake(monkeypatch, escribe=[".m4a"], info={})
+    assert YoutubeCliente("audio", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1") == tmp_path / "a1.m4a"
+    assert fake.opciones["format"] == "ba[ext=m4a]/ba" and fake.opciones["writeinfojson"] is True
+    assert "writesubtitles" not in fake.opciones   # los subtítulos van aparte: si fallan no se pierde el audio
+
+def test_descargar_video_devuelve_mp4(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, escribe=[".mp4"], info={})
+    assert YoutubeCliente("video", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1") == tmp_path / "a1.mp4"
+
+def test_descargar_sin_archivo_final_lanza(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, escribe=[".webm"], info={})
+    with pytest.raises(ErrorYoutube, match="m4a"):
+        YoutubeCliente("audio", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1")
