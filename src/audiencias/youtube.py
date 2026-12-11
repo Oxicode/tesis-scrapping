@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import yt_dlp
@@ -15,6 +16,7 @@ from audiencias.filtros import VideoPlano
 log = logging.getLogger(__name__)
 
 PESTANAS = ("streams", "videos")
+AlAvanzar = Callable[[int, int | None], None]   # (bytes bajados, total o None si no se sabe)
 BYTES_POR_SEG: dict[str, int] = {"audio": 16_000, "video": 120_000}   # audio m4a 128 kbps, video 720p
 FORMATO_AUDIO = "ba[ext=m4a]/ba"
 # Fallos que se arreglan solos esperando: bloqueo de YouTube o red caída.
@@ -148,13 +150,18 @@ class YoutubeCliente:
         except YoutubeDLError as e:
             raise _envolver(e) from e
 
-    def descargar(self, video_id: str, destino_sin_ext: Path) -> Path:
+    def descargar(self, video_id: str, destino_sin_ext: Path, al_avanzar: AlAvanzar | None = None) -> Path:
         destino_sin_ext.parent.mkdir(parents=True, exist_ok=True)
         opciones = self._opciones_media() | {
             "outtmpl": {"default": f"{destino_sin_ext}.%(ext)s"},
             "writeinfojson": True,
             "download_archive": str(self.archivo_descargas),
         }
+        if al_avanzar:
+            def hook(d: dict) -> None:
+                if d.get("status") == "downloading":
+                    al_avanzar(d.get("downloaded_bytes") or 0, d.get("total_bytes") or d.get("total_bytes_estimate"))
+            opciones["progress_hooks"] = [hook]
         try:
             with yt_dlp.YoutubeDL(opciones) as ydl:
                 ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)

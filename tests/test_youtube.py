@@ -93,8 +93,9 @@ def test_error_youtube_str_es_solo_el_mensaje():
     assert ErrorYoutube("x").transitorio is False
 
 class _FakeYDL:
-    def __init__(self, escribe, info, error):
+    def __init__(self, escribe, info, error, hooks=()):
         self.escribe, self.info, self.error, self.opciones = escribe, info, error, None
+        self.hooks = list(hooks)
 
     def __call__(self, opciones):
         self.opciones = opciones
@@ -112,13 +113,16 @@ class _FakeYDL:
         base = self.opciones["outtmpl"]["default"].replace(".%(ext)s", "")
         for sufijo in self.escribe:
             Path(base + sufijo).write_bytes(b"x")
+        for estado in self.hooks:
+            for hook in self.opciones.get("progress_hooks", []):
+                hook(estado)
         return self.info
 
     def sanitize_info(self, info):
         return info
 
-def instalar_fake(monkeypatch, escribe=(), info=None, error=None):
-    fake = _FakeYDL(escribe, info or {}, error)
+def instalar_fake(monkeypatch, escribe=(), info=None, error=None, hooks=()):
+    fake = _FakeYDL(escribe, info or {}, error, hooks)
     monkeypatch.setattr(youtube.yt_dlp, "YoutubeDL", fake)
     return fake
 
@@ -161,3 +165,17 @@ def test_descargar_sin_archivo_final_lanza(monkeypatch, tmp_path):
     instalar_fake(monkeypatch, escribe=[".webm"], info={})
     with pytest.raises(ErrorYoutube, match="m4a"):
         YoutubeCliente("audio", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1")
+
+def test_descargar_reporta_bytes(monkeypatch, tmp_path):
+    instalar_fake(monkeypatch, escribe=[".m4a"], hooks=[
+        {"status": "downloading", "downloaded_bytes": 5, "total_bytes": 10},
+        {"status": "downloading", "downloaded_bytes": 6, "total_bytes": None, "total_bytes_estimate": 12},
+        {"status": "finished", "downloaded_bytes": 12, "total_bytes": 12}])
+    vistos = []
+    YoutubeCliente("audio", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1", lambda b, t: vistos.append((b, t)))
+    assert vistos == [(5, 10), (6, 12)]
+
+def test_descargar_sin_callback_no_agrega_hooks(monkeypatch, tmp_path):
+    fake = instalar_fake(monkeypatch, escribe=[".m4a"])
+    YoutubeCliente("audio", 720, tmp_path / "a.txt").descargar("a1", tmp_path / "a1")
+    assert "progress_hooks" not in fake.opciones
