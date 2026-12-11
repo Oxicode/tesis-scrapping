@@ -28,9 +28,17 @@ def crear_consola() -> Console:
 
 
 def configurar_logging(consola: Console) -> None:
-    # markup=False: los títulos y errores de YouTube traen corchetes ("[youtube] ...") que no son markup.
-    handler = RichHandler(console=consola, show_path=False, markup=False, log_time_format="[%H:%M:%S]")
-    logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[handler], force=True)
+    if consola.is_terminal:
+        # markup=False: los títulos y errores de YouTube traen corchetes ("[youtube] ...") que no son markup.
+        # Sin datefmt en el Formatter: RichHandler lo usaría en lugar de log_time_format.
+        handler: logging.Handler = RichHandler(console=consola, show_path=False, markup=False,
+                                               log_time_format="[%H:%M:%S]")
+        handler.setFormatter(logging.Formatter("%(message)s"))
+    else:
+        # Redirigido a un archivo: una línea por mensaje, sin cortar al ancho de la consola.
+        handler = logging.StreamHandler(consola.file)
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S"))
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
 
 
 def banner(config: Config, fuente: str | None, dry_run: bool) -> str:
@@ -82,7 +90,9 @@ class RichProgreso:
                                        TransferSpeedColumn(), TimeRemainingColumn(), console=self.consola)
         self._tarea = self._barra_fuente.add_task(fuente, total=total)
         try:
-            with Live(Group(self._barra_fuente, self._barra_archivo), console=self.consola, refresh_per_second=8):
+            # Sin terminal, rich imprime el último cuadro sin salto de línea y lo siguiente quedaría pegado.
+            with Live(Group(self._barra_fuente, self._barra_archivo), console=self.consola, refresh_per_second=8,
+                      transient=not self.consola.is_terminal):
                 yield
         finally:
             self._barra_fuente = self._barra_archivo = self._tarea = None
