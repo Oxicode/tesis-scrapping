@@ -71,7 +71,8 @@ def test_subtitulos_sin_fecha_debe_ser_booleano(tmp_path):
 
 def test_verificar_carpeta_salida(tmp_path):
     cfg = cargar_config(escribir(tmp_path, BASE + f"fuentes: {{TC: {FUENTE_OK}}}"))   # carpeta_salida: d
-    with pytest.raises(ConfigError, match="disco"):
+    # Primero el disco: con E: desconectado, crear la carpeta escribiría en el disco de WSL.
+    with pytest.raises(ConfigError, match=r"^no existe carpeta_salida .*\. Revisa que el disco esté conectado"):
         verificar_carpeta_salida(cfg)
     (tmp_path / "d").mkdir()
     assert verificar_carpeta_salida(cfg) is None

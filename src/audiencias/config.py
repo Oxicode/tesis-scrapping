@@ -103,5 +103,5 @@ def cargar_config(ruta: Path) -> Config:
 def verificar_carpeta_salida(config: Config) -> None:
     """Si E: no está montado, /mnt/e sigue existiendo vacío y se escribiría en el disco de WSL sin avisar."""
     if not config.carpeta_salida.is_dir():
-        raise ConfigError(f"no existe carpeta_salida {config.carpeta_salida}. "
-                          "Créala, o revisa que el disco esté conectado")
+        raise ConfigError(f"no existe carpeta_salida {config.carpeta_salida}. Revisa que el disco esté conectado; "
+                          "si lo está, crea la carpeta")

@@ -19,7 +19,8 @@ BYTES_POR_SEG: dict[str, int] = {"audio": 16_000, "video": 120_000}   # audio m4
 FORMATO_AUDIO = "ba[ext=m4a]/ba"
 # Fallos que se arreglan solos esperando: bloqueo de YouTube o red caída.
 _TRANSITORIOS = re.compile(r"http error (429|5\d\d)|not a bot|timed out|connection|temporary failure"
-                           r"|network is unreachable", re.IGNORECASE)
+                           r"|network is unreachable|try again later|rate-limited|being blocked|player response",
+                           re.IGNORECASE)
 
 
 def es_transitorio(mensaje: str) -> bool:
@@ -170,7 +171,6 @@ class YoutubeCliente:
         destino_sin_ext.parent.mkdir(parents=True, exist_ok=True)
         opciones = opciones_base() | {
             "skip_download": True,
-            "ignore_no_formats_error": True,
             "writesubtitles": True,       # si el canal subió subtítulos en español, ganan sobre los automáticos
             "writeautomaticsub": True,
             "subtitleslangs": ["es"],

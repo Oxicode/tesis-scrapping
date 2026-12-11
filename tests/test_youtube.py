@@ -76,6 +76,9 @@ def test_tamano_estimado_por_formato():
     ("The read operation timed out", True),
     ("[Errno 104] Connection reset by peer", True),
     ("[Errno -3] Temporary failure in name resolution", True),
+    ("This content isn't available, try again later. The current session has been rate-limited by YouTube", True),
+    ("All player responses are invalid. Your IP is likely being blocked by Youtube", True),
+    ("Failed to extract any player response; please report this issue", True),
     ("Private video. Sign in if you've been granted access to this video", False),
     ("Video unavailable", False),
     ("Join this channel to get access to members-only content", False),
@@ -128,7 +131,9 @@ def test_bajar_subtitulos_opciones_y_ruta(monkeypatch, tmp_path):
     assert o["subtitleslangs"] == ["es"] and o["subtitlesformat"] == "srt/best"
     assert o["outtmpl"] == {"default": f"{tmp_path / 's' / 'p1'}.%(ext)s"}
     assert "postprocessors" not in o and "download_archive" not in o
-    assert o["ignore_no_formats_error"] is True   # sin formatos descargables igual se pueden leer los subtítulos
+    # Con ignore_no_formats_error un bloqueo "not a bot" sería solo un warning y el video quedaría
+    # no_disponible para siempre; sin él llega como excepción y se reintenta.
+    assert "ignore_no_formats_error" not in o
     assert o["extractor_args"]["youtube"]["lang"] == ["es"]
 
 def test_bajar_subtitulos_sin_subtitulos_devuelve_none(monkeypatch, tmp_path):
