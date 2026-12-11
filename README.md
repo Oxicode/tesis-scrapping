@@ -50,6 +50,8 @@ uv run audiencias --config otra.yaml   # otra configuración
 
 Antes de cada corrida grande, corre primero `--dry-run`.
 
+Mientras corre muestra un spinner al listar cada canal, una barra por fuente y otra por archivo (MB, velocidad, tiempo restante), y una línea por cada audio y subtítulo (`✓` listo, `–` no disponible, `✗` error). Al final, una tabla con el resumen. Si rediriges la salida a un archivo, las barras no se animan.
+
 ## Cómo se filtra
 
 Cada video se evalúa con estas reglas, en orden. En `motivo` queda la primera que falla:

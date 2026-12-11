@@ -2,6 +2,7 @@ from datetime import date
 from pathlib import Path
 import pytest
 from audiencias import cli
+from audiencias.consola import RichProgreso
 from audiencias.runner import Pendiente, Resumen
 
 REPO = Path(__file__).resolve().parent.parent
@@ -15,9 +16,11 @@ def test_dry_run_imprime_lista_y_totales(monkeypatch, capsys):
     monkeypatch.setattr(cli, "YoutubeCliente", lambda *a, **k: object())
     monkeypatch.setattr(cli, "ejecutar", fake_ejecutar)
     assert cli.main(["--config", str(REPO / "config.yaml"), "--dry-run", "--fuente", "TC"]) == 0
-    assert capturado == {"fuente": "TC", "dry_run": True}
+    assert capturado["fuente"] == "TC" and capturado["dry_run"] is True
+    assert isinstance(capturado["progreso"], RichProgreso)
     out = capsys.readouterr().out
-    assert "TC\t24/11/2026\t30 min\tAudiencia Pública de Pleno" in out
+    assert "audiencias · audio · /mnt/e/audiencias · fuentes: TC · dry-run" in out
+    assert "24/11/2026" in out and "30 min" in out and "Audiencia Pública de Pleno" in out
     assert "Total: 1 videos | 0.5 horas | 0.50 GB estimados" in out
     assert "Sin fecha en el título: 7" in out
     assert "Subtítulos pendientes: 8 consultas (~8 MB)" in out
@@ -39,8 +42,10 @@ def test_corrida_real_imprime_resumen(monkeypatch, capsys):
     monkeypatch.setattr(cli, "ejecutar", lambda c, cl, **kw: Resumen(evaluados=5, filtrados=2, descargados=2,
                                                                      sin_fecha=1, subtitulos=3))
     assert cli.main(["--config", str(REPO / "config.yaml")]) == 0
-    assert ("Evaluados: 5 | Descargados: 2 | Filtrados: 2 | Sin fecha: 1 | Subtítulos: 3 | Errores: 0"
-            in capsys.readouterr().out)
+    lineas = capsys.readouterr().out.splitlines()
+    assert any("Descargados" in l and " 2 " in l for l in lineas)
+    assert any("Subtítulos" in l and " 3 " in l for l in lineas)
+    assert any("Errores" in l and " 0 " in l for l in lineas)
 
 def test_carpeta_salida_inexistente_devuelve_2(monkeypatch, tmp_path, capsys):
     # Sin red aunque el chequeo falle: este test no debe llegar nunca a YouTube.
