@@ -56,6 +56,8 @@ class FakeCliente:
         m4a = Path(f"{destino_sin_ext}.m4a")
         m4a.parent.mkdir(parents=True, exist_ok=True)
         m4a.write_bytes(b"x")
+        with (destino_sin_ext.parents[3] / "download_archive.txt").open("a") as f:   # como yt-dlp
+            f.write(f"youtube {video_id}\n")
         return m4a
 
     def bajar_subtitulos(self, video_id, destino_sin_ext):
@@ -95,7 +97,7 @@ def marcar(cfg, video_id, **cambios):
 def test_corrida_completa(cfg):
     fake = FakeCliente()
     r, pausas, csv = correr(cfg, fake)
-    assert fake.descargas == ["a1", "p2"] and r.descargados == 2 and r.filtrados == 2 and len(csv) == 5
+    assert fake.descargas == ["a1", "p1", "p2"] and r.descargados == 3 and r.filtrados == 2 and len(csv) == 5
     a1 = csv.get("a1")
     assert (a1["estado"], a1["ruta_archivo"], a1["fecha_audiencia"], a1["organo"]) == (
         "descargado", "audios/TC/2026/2026-11-24_Pleno_a1.m4a", "24/11/2026", "Pleno")
@@ -104,10 +106,11 @@ def test_corrida_completa(cfg):
     assert csv.get("p2")["ruta_archivo"] == "audios/PJ/2026/2026-10-15_p2.m4a"
     assert csv.get("a2")["motivo"] == "título con keyword excluida: Noticiero"
     assert csv.get("a3")["motivo"] == "duración 309.7 min fuera de [10, 60]"
-    assert fake.extracciones == ["a1", "p2"]   # solo se pide metadata de lo que se descarga
-    # bajar a1, subtítulos a1 | bajar p2, subtítulos p1, subtítulos p2: pausa antes de cada request menos el primero
+    assert fake.extracciones == ["a1", "p1", "p2"]   # solo se pide metadata de lo que se descarga
+    # bajar a1, subtítulos a1 | bajar p1, bajar p2, subtítulos p1, subtítulos p2: pausa antes de cada request
+    # menos el primero
     assert fake.subtitulos == ["a1", "p1", "p2"]
-    assert pausas == [5, 5, 5, 5]
+    assert pausas == [5, 5, 5, 5, 5]
 
 
 def test_formato_video_guarda_mp4_en_videos(cfg):
@@ -122,13 +125,72 @@ def test_formato_video_guarda_mp4_en_videos(cfg):
     assert csv.get("a1")["ruta_subtitulos"] == "videos/TC/2026/2026-11-24_Pleno_a1.es.srt"
 
 
-def test_sin_fecha_no_pide_metadata_de_descarga(cfg):
+def test_sin_fecha_se_baja_a_su_carpeta(cfg):
+    fake = FakeCliente()
+    r, _, csv = correr(replace(cfg, subtitulos_youtube=False), fake)
+    p1 = csv.get("p1")
+    assert "p1" in fake.descargas and "p1" in fake.extracciones
+    assert (cfg.carpeta_salida / "audios/PJ/sin_fecha/p1.m4a").exists()
+    assert (p1["estado"], p1["motivo"], p1["fecha_audiencia"], p1["ruta_archivo"]) == (
+        "sin_fecha", "sin fecha en el título", "", "audios/PJ/sin_fecha/p1.m4a")
+    assert (p1["fecha_descarga"], p1["fecha_publicacion"], p1["descripcion"]) == (
+        "02/12/2026 10:00", "20/10/2026", "desc p1")
+    assert r.sin_fecha == 1 and r.descargados == 3
+
+
+def test_sin_fecha_ya_bajado_no_se_vuelve_a_bajar(cfg):
+    correr(cfg, FakeCliente())
+    fake2 = FakeCliente()
+    r, _, csv = correr(cfg, fake2)
+    p1 = csv.get("p1")
+    assert fake2.descargas == [] and fake2.extracciones == [] and r.sin_fecha == 1
+    assert (p1["estado"], p1["ruta_archivo"], p1["fecha_descarga"], p1["fecha_publicacion"]) == (
+        "sin_fecha", "audios/PJ/sin_fecha/p1.m4a", "02/12/2026 10:00", "20/10/2026")
+
+
+def test_sin_fecha_en_archive_sin_archivo_no_se_intenta(cfg):
+    # yt-dlp saltaría la descarga por el archive y el video quedaría como error en cada corrida.
+    cfg.carpeta_salida.mkdir(parents=True)
+    (cfg.carpeta_salida / "download_archive.txt").write_text("youtube p1\n")
     fake = FakeCliente()
     r, _, csv = correr(cfg, fake)
-    p1 = csv.get("p1")
-    assert (p1["estado"], p1["motivo"], p1["fecha_audiencia"], p1["ruta_archivo"]) == (
-        "sin_fecha", "sin fecha en el título", "", "")
-    assert "p1" not in fake.extracciones and "p1" in fake.subtitulos and r.sin_fecha == 1
+    assert "p1" not in fake.descargas and "p1" not in fake.subtitulos and r.errores == 0
+    assert (csv.get("p1")["estado"], csv.get("p1")["ruta_archivo"]) == ("sin_fecha", "")
+
+
+def test_sin_fecha_con_subtitulos_pide_el_srt_junto_al_audio(cfg):
+    fake = FakeCliente()
+    _, _, csv = correr(cfg, fake)
+    assert "p1" in fake.subtitulos and csv.get("p1")["ruta_subtitulos"] == "audios/PJ/sin_fecha/p1.es.srt"
+    assert not (cfg.carpeta_salida / "subtitulos_sin_fecha").exists()
+
+
+def test_sin_fecha_que_recibe_fecha_se_mueve_sin_rebajar(cfg):
+    correr(cfg, FakeCliente())
+    (cfg.carpeta_salida / "audios/PJ/sin_fecha/p1.info.json").write_text("{}")
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")   # lo que haría la otra IA o Whisper
+    fake2 = FakeCliente()
+    _, _, csv2 = correr(cfg, fake2)
+    p1 = csv2.get("p1")
+    assert fake2.descargas == [] and fake2.subtitulos == []
+    assert (p1["estado"], p1["fecha_audiencia"], p1["ruta_archivo"], p1["ruta_subtitulos"], p1["fecha_descarga"]) == (
+        "descargado", "20/10/2026", "audios/PJ/2026/2026-10-20_p1.m4a", "audios/PJ/2026/2026-10-20_p1.es.srt",
+        "02/12/2026 10:00")
+    movidos = sorted(f.name for f in (cfg.carpeta_salida / "audios/PJ/2026").glob("2026-10-20_p1*"))
+    assert movidos == ["2026-10-20_p1.es.srt", "2026-10-20_p1.info.json", "2026-10-20_p1.m4a"]
+    assert list((cfg.carpeta_salida / "audios/PJ/sin_fecha").glob("p1*")) == []
+
+
+def test_sin_fecha_que_recibe_fecha_de_otro_anio_queda_filtrado_con_su_audio(cfg):
+    correr(cfg, FakeCliente())
+    marcar(cfg, "p1", fecha_audiencia="20/10/2019")
+    fake2 = FakeCliente()
+    _, _, csv2 = correr(cfg, fake2)
+    p1 = csv2.get("p1")
+    assert fake2.descargas == []
+    assert (p1["estado"], p1["motivo"], p1["ruta_archivo"], p1["fecha_descarga"]) == (
+        "filtrado", "año 2019 no está en anios", "audios/PJ/sin_fecha/p1.m4a", "02/12/2026 10:00")
+    assert (cfg.carpeta_salida / "audios/PJ/sin_fecha/p1.m4a").exists()
 
 
 def test_subtitulos_de_audio_y_de_sin_fecha(cfg):
@@ -136,7 +198,7 @@ def test_subtitulos_de_audio_y_de_sin_fecha(cfg):
     a1, p1 = csv.get("a1"), csv.get("p1")
     assert (a1["subtitulos"], a1["ruta_subtitulos"]) == ("descargado", "audios/TC/2026/2026-11-24_Pleno_a1.es.srt")
     assert (p1["estado"], p1["subtitulos"], p1["ruta_subtitulos"], p1["motivo"]) == (
-        "sin_fecha", "descargado", "subtitulos_sin_fecha/PJ/p1.es.srt", "sin fecha en el título")
+        "sin_fecha", "descargado", "audios/PJ/sin_fecha/p1.es.srt", "sin fecha en el título")
     assert (p1["fecha_publicacion"], p1["descripcion"], p1["fecha_audiencia"]) == ("20/10/2026", "desc p1", "")
     assert r.subtitulos == 3
 
@@ -224,26 +286,6 @@ def test_srt_se_pide_junto_a_un_mp4_viejo(cfg):
     assert csv2.get("a1")["ruta_subtitulos"] == "videos/TC/2026/2026-11-24_Pleno_a1.es.srt"
 
 
-def test_fecha_completada_por_otro_proceso_se_usa(cfg):
-    correr(cfg, FakeCliente())
-    marcar(cfg, "p1", fecha_audiencia="20/10/2026")   # lo que haría la otra IA
-    fake2 = FakeCliente()
-    _, _, csv2 = correr(cfg, fake2)
-    p1 = csv2.get("p1")
-    assert fake2.descargas == ["p1"]
-    assert (p1["estado"], p1["fecha_audiencia"], p1["ruta_archivo"]) == (
-        "descargado", "20/10/2026", "audios/PJ/2026/2026-10-20_p1.m4a")
-
-
-def test_sin_fecha_que_se_descarga_rebaja_el_srt_junto_al_audio(cfg):
-    correr(cfg, FakeCliente())
-    marcar(cfg, "p1", fecha_audiencia="20/10/2026")
-    fake2 = FakeCliente()
-    _, _, csv2 = correr(cfg, fake2)
-    assert fake2.descargas == ["p1"] and fake2.subtitulos == ["p1"]
-    assert csv2.get("p1")["ruta_subtitulos"] == "audios/PJ/2026/2026-10-20_p1.es.srt"
-
-
 def test_segunda_corrida_no_descarga_ni_duplica(cfg):
     correr(cfg, FakeCliente())
     fake2 = FakeCliente()
@@ -262,8 +304,9 @@ def test_error_no_detiene_la_corrida(cfg):
 def test_dry_run_no_escribe_ni_pide_metadata(cfg):
     fake = FakeCliente()
     r, _, _ = correr(cfg, fake, dry_run=True)
-    assert [p.video_id for p in r.pendientes] == ["a1", "p2"]
-    assert r.horas == 1.0 and r.gb == pytest.approx(0.0576)   # 3600 s de audio a 16 000 B/s
+    assert [(p.video_id, p.fecha) for p in r.pendientes] == [
+        ("a1", date(2026, 11, 24)), ("p1", None), ("p2", date(2026, 10, 15))]
+    assert r.horas == 1.5 and r.gb == pytest.approx(0.0864)   # 5400 s de audio a 16 000 B/s
     assert r.sin_fecha == 1 and r.subtitulos_pendientes == 3
     assert fake.descargas == [] and fake.extracciones == [] and fake.subtitulos == []
     assert not cfg.carpeta_salida.exists()
@@ -361,8 +404,9 @@ def test_progreso_de_una_corrida(cfg):
     assert sin_estados(p.eventos) == [
         ("listando", "TC"), ("fuente", "TC", 2), ("archivo", "2026-11-24_Pleno_a1.m4a"), ("bytes", 1, 1),
         ("avanzar", 1), ("avanzar", 1), ("fin", "TC"),
-        ("listando", "PJ"), ("fuente", "PJ", 3), ("archivo", "2026-10-15_p2.m4a"), ("bytes", 1, 1),
-        ("avanzar", 1), ("avanzar", 1), ("avanzar", 1), ("fin", "PJ")]
+        ("listando", "PJ"), ("fuente", "PJ", 4), ("archivo", "p1.m4a"), ("bytes", 1, 1), ("avanzar", 1),
+        ("archivo", "2026-10-15_p2.m4a"), ("bytes", 1, 1), ("avanzar", 1), ("avanzar", 1), ("avanzar", 1),
+        ("fin", "PJ")]
     assert ("estado", "esperando 5 s") in p.eventos and ("estado", "subtítulos p1") in p.eventos
 
 
@@ -389,8 +433,9 @@ def test_mensajes(cfg, caplog):
     with caplog.at_level(logging.INFO, logger="audiencias.runner"):
         correr(cfg, FakeCliente(sin_subs={"p1"}, fallar_subs={"p2": ErrorYoutube("HTTP Error 429", transitorio=True)}))
     msgs = [r.getMessage() for r in caplog.records]
-    assert "TC: 3 videos → 1 para bajar · 0 sin fecha · 2 filtrados · 0 ya bajados" in msgs
-    assert "PJ: 2 videos → 1 para bajar · 1 sin fecha · 0 filtrados · 0 ya bajados" in msgs
+    assert "TC: 3 videos → 1 para bajar (0 sin fecha) · 2 filtrados · 0 ya bajados" in msgs
+    assert "PJ: 2 videos → 2 para bajar (1 sin fecha) · 0 filtrados · 0 ya bajados" in msgs
+    assert "✓ audio p1.m4a (0.0 MB)" in msgs
     assert "✓ audio 2026-11-24_Pleno_a1.m4a (0.0 MB)" in msgs and "✓ srt 2026-11-24_Pleno_a1.es.srt" in msgs
     assert "– srt p1: sin subtítulos en español" in msgs and "✗ srt p2: ErrorYoutube: HTTP Error 429" in msgs
 
@@ -399,7 +444,7 @@ def test_mensaje_ya_bajados(cfg, caplog):
     correr(cfg, FakeCliente())
     with caplog.at_level(logging.INFO, logger="audiencias.runner"):
         correr(cfg, FakeCliente())
-    assert "PJ: 2 videos → 0 para bajar · 1 sin fecha · 0 filtrados · 1 ya bajados" in [r.getMessage() for r in caplog.records]
+    assert "PJ: 2 videos → 0 para bajar (0 sin fecha) · 0 filtrados · 2 ya bajados" in [r.getMessage() for r in caplog.records]
 
 
 def test_mensaje_de_audio_fallido(cfg, caplog):
@@ -441,9 +486,9 @@ def test_subtitulos_bloqueados_no_frenan_el_audio_de_otra_fuente(cfg):
     p, pausas, fake = FakeProgreso(), [], FakeCliente(fallar_subs={"a1": BLOQUEO})
     ejecutar(cfg, fake, dormir=pausas.append, ahora=lambda: datetime(2026, 12, 2, 10, 0), progreso=p)
     assert esperas(pausas) == [120, 300, 900, 1800]
-    assert fake.descargas == ["a1", "p2"] and fake.subtitulos == ["a1"] * 5
-    pj = p.eventos[p.eventos.index(("fuente", "PJ", 3)):]
-    assert sum(e[1] for e in pj if e[0] == "avanzar") == 3 and pj[-1] == ("fin", "PJ")
+    assert fake.descargas == ["a1", "p1", "p2"] and fake.subtitulos == ["a1"] * 5
+    pj = p.eventos[p.eventos.index(("fuente", "PJ", 4)):]
+    assert sum(e[1] for e in pj if e[0] == "avanzar") == 4 and pj[-1] == ("fin", "PJ")
 
 
 def test_la_espera_sigue_en_el_nivel_alcanzado(cfg):

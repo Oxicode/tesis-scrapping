@@ -8,7 +8,7 @@ from pathlib import Path
 
 from rich.console import Console
 
-from audiencias.config import CANALES, Config, ConfigError, cargar_config, verificar_carpeta_salida
+from audiencias.config import CANALES, FORMATOS, Config, ConfigError, cargar_config, verificar_carpeta_salida
 from audiencias.consola import (RichProgreso, banner, configurar_logging, crear_consola, tabla_dry_run,
                                 tabla_resumen)
 from audiencias.runner import Resumen, ejecutar
@@ -35,7 +35,7 @@ def _imprimir_dry_run(consola: Console, r: Resumen, config: Config) -> None:
         consola.print(texto, markup=False, highlight=False, soft_wrap=True)
 
     escribir(f"Total: {len(r.pendientes)} videos | {r.horas:.1f} horas | {r.gb:.2f} GB estimados")
-    escribir(f"Sin fecha en el título: {r.sin_fecha} (la corrida real los marca en el CSV como sin_fecha)")
+    escribir(f"Sin fecha en el título: {r.sin_fecha} (se bajan a {FORMATOS[config.formato][0]}/<FUENTE>/sin_fecha/)")
     if config.subtitulos_youtube:
         n = r.subtitulos_pendientes
         escribir(f"Subtítulos pendientes: {n} consultas (~{n * MB_POR_CONSULTA_SUBTITULOS} MB)")

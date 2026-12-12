@@ -68,7 +68,7 @@ ESPERAS_BLOQUEO_SEG: tuple[int, ...] = (120, 300, 900, 1800)
 class Pendiente:
     fuente: str
     video_id: str
-    fecha: date
+    fecha: date | None   # None: sin fecha en el título
     titulo: str
     duracion_seg: int
     bytes_estimados: int
@@ -103,8 +103,9 @@ def ruta_media(carpeta_salida: Path, formato: str, fuente: str, fecha: date, org
     return carpeta_salida / FORMATOS[formato][0] / fuente / str(fecha.year) / "_".join(partes)
 
 
-def ruta_subtitulos_sin_fecha(carpeta_salida: Path, fuente: str, video_id: str) -> Path:
-    return carpeta_salida / "subtitulos_sin_fecha" / fuente / video_id
+def ruta_media_sin_fecha(carpeta_salida: Path, formato: str, fuente: str, video_id: str) -> Path:
+    """Audio de un video sin fecha en el título; se mueve a ruta_media cuando aparece la fecha."""
+    return carpeta_salida / FORMATOS[formato][0] / fuente / "sin_fecha" / video_id
 
 
 def necesita_subtitulos(fila: dict[str, str], carpeta_salida: Path) -> bool:
@@ -228,7 +229,8 @@ class _Corrida:
 
     def _encolar_si_faltan_subtitulos(self, fila: dict[str, str]) -> None:
         """Para filas descargado: el .srt va junto al audio o video ya bajado."""
-        if self.config.subtitulos_youtube and fila["ruta_archivo"] and necesita_subtitulos(fila, self.config.carpeta_salida):
+        if (self.config.subtitulos_youtube and fila["ruta_archivo"]
+                and necesita_subtitulos(fila, self.config.carpeta_salida)):
             destino = self.config.carpeta_salida / Path(fila["ruta_archivo"]).with_suffix("")
             self.cola_subtitulos.append((fila["video_id"], destino))
 
@@ -242,13 +244,13 @@ class _Corrida:
             self.resumen.errores += 1
             return
         self.cola_subtitulos = []
-        sin_fecha_antes, filtrados_antes = self.resumen.sin_fecha, self.resumen.filtrados
+        filtrados_antes = self.resumen.filtrados
         candidatos = [c for v in videos if (c := self._evaluar(v))]
         self._guardar()
-        sin_fecha = self.resumen.sin_fecha - sin_fecha_antes
         filtrados = self.resumen.filtrados - filtrados_antes
-        log.info("%s: %d videos → %d para bajar · %d sin fecha · %d filtrados · %d ya bajados", fuente, len(videos),
-                 len(candidatos), sin_fecha, filtrados, len(videos) - len(candidatos) - sin_fecha - filtrados)
+        sin_fecha = sum(1 for c in candidatos if c.veredicto.fecha_efectiva is None)
+        log.info("%s: %d videos → %d para bajar (%d sin fecha) · %d filtrados · %d ya bajados", fuente, len(videos),
+                 len(candidatos), sin_fecha, filtrados, len(videos) - len(candidatos) - filtrados)
         if self.dry_run:
             for candidato in candidatos:
                 self._procesar_candidato(candidato)
@@ -279,16 +281,18 @@ class _Corrida:
 
         fecha_conocida = desde_ddmmyyyy(previa["fecha_audiencia"]) if previa else None
         veredicto = evaluar(video, self.config.fuentes[video.fuente], self.config.anios, fecha_conocida)
-        fila = _fila_base(video, previa, None)
+        fila = _fila_base(video, previa, None) | self._audio_sin_fecha(video, previa)
         nota = nota_subtitulos(previa["motivo"]) if previa else ""
         if veredicto.sin_fecha:
             self.resumen.sin_fecha += 1
             fila |= {"estado": "sin_fecha", "motivo": unir_motivo(veredicto.motivo, nota)}
             self._registrar(fila)
-            if self.config.subtitulos_youtube and necesita_subtitulos(fila, self.config.carpeta_salida):
-                destino = ruta_subtitulos_sin_fecha(self.config.carpeta_salida, video.fuente, video.video_id)
-                self.cola_subtitulos.append((video.video_id, destino))
-            return None
+            if fila["ruta_archivo"]:
+                self._encolar_si_faltan_subtitulos(fila)
+                return None
+            if video.video_id in self.archivados:
+                return None   # bajado en otra ruta: yt-dlp saltaría la descarga y quedaría como error
+            return _Candidato(video, veredicto)
         if not veredicto.pasa:
             self.resumen.filtrados += 1
             self._registrar(fila | {"estado": "filtrado", "motivo": unir_motivo(veredicto.motivo, nota)})
@@ -296,12 +300,37 @@ class _Corrida:
         if video.video_id in self.archivados:
             destino = ruta_media(self.config.carpeta_salida, self.config.formato, video.fuente,
                                  veredicto.fecha_efectiva, fila["organo"], video.video_id)
-            ruta = self._ruta_relativa(Path(f"{destino}.{FORMATOS[self.config.formato][1]}"))
-            fila |= {"ruta_archivo": ruta, "estado": "descargado", "motivo": unir_motivo("", nota)}
+            archivo = Path(f"{destino}.{FORMATOS[self.config.formato][1]}")
+            if fila["ruta_archivo"] and not archivo.exists():
+                fila |= self._mover_desde_sin_fecha(video, fila, destino)
+            fila |= {"ruta_archivo": self._ruta_relativa(archivo), "estado": "descargado",
+                     "motivo": unir_motivo("", nota)}
             self._registrar(fila)
             self._encolar_si_faltan_subtitulos(fila)
             return None
         return _Candidato(video, veredicto)
+
+    def _audio_sin_fecha(self, video: VideoPlano, previa: dict[str, str] | None) -> dict[str, str]:
+        """Ruta y fecha de descarga del audio bajado sin fecha, si el archivo está en disco."""
+        destino = ruta_media_sin_fecha(self.config.carpeta_salida, self.config.formato, video.fuente, video.video_id)
+        archivo = Path(f"{destino}.{FORMATOS[self.config.formato][1]}")
+        if not archivo.exists():
+            return {"ruta_archivo": "", "fecha_descarga": ""}
+        return {"ruta_archivo": self._ruta_relativa(archivo),
+                "fecha_descarga": (previa or {}).get("fecha_descarga", "")}
+
+    def _mover_desde_sin_fecha(self, video: VideoPlano, fila: dict[str, str], destino: Path) -> dict[str, str]:
+        """Mueve el audio bajado sin fecha y sus hermanos (.info.json, .es.srt) a la ruta con fecha."""
+        origen = ruta_media_sin_fecha(self.config.carpeta_salida, self.config.formato, video.fuente, video.video_id)
+        destino.parent.mkdir(parents=True, exist_ok=True)
+        cambios: dict[str, str] = {}
+        for archivo in sorted(origen.parent.glob(f"{origen.name}.*")):
+            nuevo = destino.parent / f"{destino.name}{archivo.name[len(origen.name):]}"
+            archivo.rename(nuevo)
+            if fila.get("ruta_subtitulos") == self._ruta_relativa(archivo):
+                cambios["ruta_subtitulos"] = self._ruta_relativa(nuevo)
+        log.info("→ %s ya tiene fecha: movido a %s", video.video_id, self._ruta_relativa(destino.parent))
+        return cambios
 
     def _procesar_candidato(self, candidato: _Candidato) -> None:
         video, veredicto = candidato.video, candidato.veredicto
@@ -324,8 +353,13 @@ class _Corrida:
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
                 titulo=video.titulo, duracion_seg=duracion, bytes_estimados=tamano_estimado(info, self.config.formato)))
             fila = _fila_base(video, previa, info)
-            destino = ruta_media(self.config.carpeta_salida, self.config.formato, video.fuente,
-                                 veredicto.fecha_efectiva, fila["organo"], video.video_id)
+            fecha = veredicto.fecha_efectiva
+            if fecha is None:
+                destino = ruta_media_sin_fecha(self.config.carpeta_salida, self.config.formato, video.fuente,
+                                               video.video_id)
+            else:
+                destino = ruta_media(self.config.carpeta_salida, self.config.formato, video.fuente, fecha,
+                                     fila["organo"], video.video_id)
             nombre = f"{destino.name}.{FORMATOS[self.config.formato][1]}"
             with self.progreso.archivo(nombre) as al_avanzar:
                 archivo = self._con_reintentos(lambda: self.cliente.descargar(video.video_id, destino, al_avanzar),
@@ -333,8 +367,8 @@ class _Corrida:
             fila |= {
                 "ruta_archivo": self._ruta_relativa(archivo),
                 "fecha_descarga": self.ahora().strftime("%d/%m/%Y %H:%M"),
-                "estado": "descargado",
-                "motivo": "",
+                "estado": "descargado" if fecha else "sin_fecha",
+                "motivo": "" if fecha else veredicto.motivo,
             }
             self.resumen.descargados += 1
             log.info("✓ audio %s (%.1f MB)", archivo.name, archivo.stat().st_size / 1e6)

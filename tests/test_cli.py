@@ -22,7 +22,7 @@ def test_dry_run_imprime_lista_y_totales(monkeypatch, capsys):
     assert "audiencias · audio · /mnt/e/audiencias · fuentes: TC · dry-run" in out
     assert "24/11/2026" in out and "30 min" in out and "Audiencia Pública de Pleno" in out
     assert "Total: 1 videos | 0.5 horas | 0.50 GB estimados" in out
-    assert "Sin fecha en el título: 7" in out
+    assert "Sin fecha en el título: 7 (se bajan a audios/<FUENTE>/sin_fecha/)" in out
     assert "Subtítulos de YouTube: apagados (subtitulos_youtube: false)" in out and "consultas" not in out
 
 def test_dry_run_con_subtitulos_youtube_cuenta_consultas(monkeypatch, capsys, tmp_path):

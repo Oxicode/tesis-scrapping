@@ -31,6 +31,12 @@ def test_tabla_dry_run_no_interpreta_markup():
     assert "[EN VIVO] Audiencia [/b]" in out and "09/01/2026" in out and "30 min" in out
 
 
+def test_tabla_dry_run_sin_fecha():
+    c = consola_falsa(terminal=False)
+    c.print(tabla_dry_run([Pendiente("PJ", "x", None, "Juicio oral", 1800, 1)]))
+    assert "sin fecha" in c.file.getvalue()
+
+
 def test_tabla_resumen():
     c = consola_falsa(terminal=False)
     c.print(tabla_resumen(Resumen(evaluados=5, descargados=2, subtitulos=3, bloqueos=4)))

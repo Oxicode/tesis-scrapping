@@ -52,7 +52,7 @@ def tabla_dry_run(pendientes: list[Pendiente]) -> Table:
     for columna in ("Fuente", "Fecha", "Duración", "Título"):
         tabla.add_column(columna)
     for p in pendientes:
-        tabla.add_row(p.fuente, a_ddmmyyyy(p.fecha), f"{p.duracion_seg // 60} min", Text(p.titulo))
+        tabla.add_row(p.fuente, a_ddmmyyyy(p.fecha) or "sin fecha", f"{p.duracion_seg // 60} min", Text(p.titulo))
     return tabla
 
 
