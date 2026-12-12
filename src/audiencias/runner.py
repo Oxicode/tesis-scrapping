@@ -228,7 +228,7 @@ class _Corrida:
 
     def _encolar_si_faltan_subtitulos(self, fila: dict[str, str]) -> None:
         """Para filas descargado: el .srt va junto al audio o video ya bajado."""
-        if fila["ruta_archivo"] and necesita_subtitulos(fila, self.config.carpeta_salida):
+        if self.config.subtitulos_youtube and fila["ruta_archivo"] and necesita_subtitulos(fila, self.config.carpeta_salida):
             destino = self.config.carpeta_salida / Path(fila["ruta_archivo"]).with_suffix("")
             self.cola_subtitulos.append((fila["video_id"], destino))
 
@@ -254,8 +254,7 @@ class _Corrida:
                 self._procesar_candidato(candidato)
             self.resumen.subtitulos_pendientes += len(self.cola_subtitulos)
             return
-        # Cada audio cuenta 2 tareas: la descarga y sus subtítulos.
-        total = 2 * len(candidatos) + len(self.cola_subtitulos)
+        total = self._pasos_por_audio() * len(candidatos) + len(self.cola_subtitulos)
         if not total:
             return
         with self.progreso.fuente(fuente, total):
@@ -266,6 +265,10 @@ class _Corrida:
                     self.progreso.avanzar()   # la fila queda sin tocar y se pide en la próxima corrida
                     continue
                 self._procesar_subtitulos(video_id, destino)
+
+    def _pasos_por_audio(self) -> int:
+        """Cada audio cuenta 2 tareas en la barra (descarga y subtítulos), o 1 sin subtítulos de YouTube."""
+        return 2 if self.config.subtitulos_youtube else 1
 
     def _evaluar(self, video: VideoPlano) -> _Candidato | None:
         self.resumen.evaluados += 1
@@ -282,7 +285,7 @@ class _Corrida:
             self.resumen.sin_fecha += 1
             fila |= {"estado": "sin_fecha", "motivo": unir_motivo(veredicto.motivo, nota)}
             self._registrar(fila)
-            if self.config.subtitulos_sin_fecha and necesita_subtitulos(fila, self.config.carpeta_salida):
+            if self.config.subtitulos_youtube and necesita_subtitulos(fila, self.config.carpeta_salida):
                 destino = ruta_subtitulos_sin_fecha(self.config.carpeta_salida, video.fuente, video.video_id)
                 self.cola_subtitulos.append((video.video_id, destino))
             return None
@@ -305,7 +308,8 @@ class _Corrida:
         previa = self.store.get(video.video_id)
         duracion = video.duracion_seg or 0
         if self.dry_run:
-            self.resumen.subtitulos_pendientes += 1   # cada audio que se baje pide sus subtítulos
+            if self.config.subtitulos_youtube:
+                self.resumen.subtitulos_pendientes += 1   # cada audio que se baje pide sus subtítulos
             # Sin requests extra: el tamaño se estima con la duración.
             self.resumen.pendientes.append(Pendiente(
                 fuente=video.fuente, video_id=video.video_id, fecha=veredicto.fecha_efectiva,
@@ -335,12 +339,13 @@ class _Corrida:
             self.resumen.descargados += 1
             log.info("✓ audio %s (%.1f MB)", archivo.name, archivo.stat().st_size / 1e6)
             self.progreso.avanzar()
-            # Siempre, aunque la fila dijera no_disponible: el .srt queda junto al archivo nuevo.
-            self.cola_subtitulos.append((video.video_id, destino))
+            if self.config.subtitulos_youtube:
+                # Siempre, aunque la fila dijera no_disponible: el .srt queda junto al archivo nuevo.
+                self.cola_subtitulos.append((video.video_id, destino))
         except Exception as e:
             log.error("✗ audio %s: %s", video.video_id, _motivo_error(e))
             self.resumen.errores += 1
-            self.progreso.avanzar(2)   # sus subtítulos ya no se piden
+            self.progreso.avanzar(self._pasos_por_audio())   # sus subtítulos ya no se piden
             nota = nota_subtitulos(previa["motivo"]) if previa else ""
             fila = _fila_base(video, previa, info) | {
                 "estado": "error", "motivo": unir_motivo(_motivo_error(e), nota)}

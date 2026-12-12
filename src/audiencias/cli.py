@@ -36,11 +36,11 @@ def _imprimir_dry_run(consola: Console, r: Resumen, config: Config) -> None:
 
     escribir(f"Total: {len(r.pendientes)} videos | {r.horas:.1f} horas | {r.gb:.2f} GB estimados")
     escribir(f"Sin fecha en el título: {r.sin_fecha} (la corrida real los marca en el CSV como sin_fecha)")
-    n = r.subtitulos_pendientes
-    linea = f"Subtítulos pendientes: {n} consultas (~{n * MB_POR_CONSULTA_SUBTITULOS} MB)"
-    if not config.subtitulos_sin_fecha:
-        linea += ". subtitulos_sin_fecha: false, no incluye los sin fecha"
-    escribir(linea)
+    if config.subtitulos_youtube:
+        n = r.subtitulos_pendientes
+        escribir(f"Subtítulos pendientes: {n} consultas (~{n * MB_POR_CONSULTA_SUBTITULOS} MB)")
+    else:
+        escribir("Subtítulos de YouTube: apagados (subtitulos_youtube: false)")
 
 
 def main(argv: list[str] | None = None) -> int:

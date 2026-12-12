@@ -76,7 +76,7 @@ def cfg(tmp_path):
     return Config(anios=(2026,), calidad_max=720, pausa_entre_descargas_seg=5, carpeta_salida=tmp_path / "data",
                   fuentes={"TC": FuenteConfig(True, 10, 60, ("Audiencia Pública",), ("Noticiero",)),
                            "PJ": FuenteConfig(True, 10, 60, ("juicio oral",), ())},
-                  formato="audio", subtitulos_sin_fecha=True)
+                  formato="audio", subtitulos_youtube=True)
 
 
 def correr(cfg, cliente, **kw):
@@ -141,10 +141,17 @@ def test_subtitulos_de_audio_y_de_sin_fecha(cfg):
     assert r.subtitulos == 3
 
 
-def test_subtitulos_sin_fecha_apagado(cfg):
+def test_sin_subtitulos_youtube_no_pide_ninguno(cfg):
     fake = FakeCliente()
-    _, _, csv = correr(replace(cfg, subtitulos_sin_fecha=False), fake)
-    assert fake.subtitulos == ["a1", "p2"] and csv.get("p1")["subtitulos"] == ""
+    r, _, csv = correr(replace(cfg, subtitulos_youtube=False), fake)
+    assert fake.subtitulos == [] and r.subtitulos == 0
+    assert (csv.get("a1")["subtitulos"], csv.get("p1")["subtitulos"]) == ("", "")
+
+
+def test_sin_subtitulos_youtube_cada_audio_es_un_paso(cfg):
+    p = FakeProgreso()
+    ejecutar(replace(cfg, subtitulos_youtube=False), FakeCliente(fallar={"a1"}), dormir=lambda s: None, progreso=p)
+    assert sin_estados(p.eventos)[:4] == [("listando", "TC"), ("fuente", "TC", 1), ("avanzar", 1), ("fin", "TC")]
 
 
 def test_segunda_corrida_no_repide_subtitulos(cfg):

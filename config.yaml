@@ -1,6 +1,6 @@
 anios: [2026]            # array: se pueden agregar más años, ej. [2024, 2025, 2026]
 formato: audio           # audio | video. Al cambiarlo usa otra carpeta_salida: el download archive no distingue formatos
-subtitulos_sin_fecha: true   # bajar subtítulos de los videos sin fecha en el título (~1 MB c/u)
+subtitulos_youtube: false   # true: pide a YouTube el .es.srt de cada audio. Apagado: provoca bloqueos 429 y la transcripción se hará con Whisper (ver README)
 calidad_max: 720         # altura máxima en px; solo aplica con formato: video
 pausa_entre_descargas_seg: 15   # entre requests a YouTube; ante un bloqueo (429) además espera 2, 5, 15 y 30 min
 carpeta_salida: /mnt/e/audiencias   # E:\audiencias

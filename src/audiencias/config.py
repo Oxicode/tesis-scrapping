@@ -16,7 +16,7 @@ CANALES: dict[str, str] = {
 # formato → (carpeta, extensión del archivo final)
 FORMATOS: dict[str, tuple[str, str]] = {"audio": ("audios", "m4a"), "video": ("videos", "mp4")}
 
-_CLAVES = ("anios", "formato", "subtitulos_sin_fecha", "calidad_max", "pausa_entre_descargas_seg",
+_CLAVES = ("anios", "formato", "subtitulos_youtube", "calidad_max", "pausa_entre_descargas_seg",
            "carpeta_salida", "fuentes")
 _CLAVES_FUENTE = ("activa", "duracion_min_min", "duracion_max_min", "incluir", "excluir")
 
@@ -42,7 +42,7 @@ class Config:
     carpeta_salida: Path
     fuentes: dict[str, FuenteConfig]
     formato: str
-    subtitulos_sin_fecha: bool
+    subtitulos_youtube: bool
 
 
 def _cargar_fuente(nombre: str, datos: object) -> FuenteConfig:
@@ -75,6 +75,9 @@ def cargar_config(ruta: Path) -> Config:
         raise ConfigError(f"YAML inválido en {ruta}: {e}") from e
     if not isinstance(datos, dict):
         raise ConfigError(f"{ruta} debe contener un mapa de claves")
+    if "subtitulos_sin_fecha" in datos and "subtitulos_youtube" not in datos:
+        raise ConfigError("subtitulos_sin_fecha se reemplazó por subtitulos_youtube (true o false): "
+                          f"renombra la clave en {ruta}")
     for clave in _CLAVES:
         if clave not in datos:
             raise ConfigError(f"falta la clave '{clave}' en {ruta}")
@@ -84,8 +87,8 @@ def cargar_config(ruta: Path) -> Config:
     formato = str(datos["formato"])
     if formato not in FORMATOS:
         raise ConfigError(f"formato debe ser audio o video, no '{formato}'")
-    if not isinstance(datos["subtitulos_sin_fecha"], bool):
-        raise ConfigError("subtitulos_sin_fecha debe ser true o false")
+    if not isinstance(datos["subtitulos_youtube"], bool):
+        raise ConfigError("subtitulos_youtube debe ser true o false")
     if not isinstance(datos["fuentes"], dict):
         raise ConfigError("fuentes debe ser un mapa")
     fuentes = {str(n): _cargar_fuente(str(n), f) for n, f in datos["fuentes"].items()}
@@ -96,7 +99,7 @@ def cargar_config(ruta: Path) -> Config:
         carpeta_salida=(ruta.resolve().parent / str(datos["carpeta_salida"])).resolve(),
         fuentes=fuentes,
         formato=formato,
-        subtitulos_sin_fecha=datos["subtitulos_sin_fecha"],
+        subtitulos_youtube=datos["subtitulos_youtube"],
     )
 
 

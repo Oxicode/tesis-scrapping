@@ -23,18 +23,18 @@ def test_dry_run_imprime_lista_y_totales(monkeypatch, capsys):
     assert "24/11/2026" in out and "30 min" in out and "Audiencia Pública de Pleno" in out
     assert "Total: 1 videos | 0.5 horas | 0.50 GB estimados" in out
     assert "Sin fecha en el título: 7" in out
-    assert "Subtítulos pendientes: 8 consultas (~8 MB)" in out
+    assert "Subtítulos de YouTube: apagados (subtitulos_youtube: false)" in out and "consultas" not in out
 
-def test_dry_run_avisa_si_subtitulos_sin_fecha_apagado(monkeypatch, capsys, tmp_path):
+def test_dry_run_con_subtitulos_youtube_cuenta_consultas(monkeypatch, capsys, tmp_path):
     p = tmp_path / "c.yaml"
     p.write_text((REPO / "config.yaml").read_text(encoding="utf-8")
-                 .replace("subtitulos_sin_fecha: true", "subtitulos_sin_fecha: false")
+                 .replace("subtitulos_youtube: false", "subtitulos_youtube: true")
                  .replace("carpeta_salida: /mnt/e/audiencias", f"carpeta_salida: {tmp_path}"), encoding="utf-8")
     monkeypatch.setattr(cli, "YoutubeCliente", lambda *a, **k: object())
-    monkeypatch.setattr(cli, "ejecutar", lambda c, cl, **kw: Resumen())
+    monkeypatch.setattr(cli, "ejecutar", lambda c, cl, **kw: Resumen(subtitulos_pendientes=8))
     assert cli.main(["--config", str(p), "--dry-run"]) == 0
     out = capsys.readouterr().out
-    assert "Subtítulos pendientes: 0 consultas (~0 MB). subtitulos_sin_fecha: false, no incluye los sin fecha" in out
+    assert "Subtítulos pendientes: 8 consultas (~8 MB)" in out and "apagados" not in out
 
 def test_corrida_real_imprime_resumen(monkeypatch, capsys):
     monkeypatch.setattr(cli, "verificar_carpeta_salida", lambda c: None)
