@@ -301,8 +301,16 @@ class _Corrida:
             destino = ruta_media(self.config.carpeta_salida, self.config.formato, video.fuente,
                                  veredicto.fecha_efectiva, fila["organo"], video.video_id)
             archivo = Path(f"{destino}.{FORMATOS[self.config.formato][1]}")
-            if fila["ruta_archivo"] and not archivo.exists():
-                fila |= self._mover_desde_sin_fecha(video, fila, destino)
+            if fila["ruta_archivo"] and not archivo.exists() and not self.dry_run:   # el dry-run no toca archivos
+                try:
+                    fila |= self._mover_desde_sin_fecha(video, fila, destino)
+                except OSError as e:
+                    # Por ejemplo, el audio abierto en Windows: queda en sin_fecha/ y se reintenta la próxima corrida.
+                    log.warning("✗ %s: no se pudo mover a la carpeta con fecha: %s", video.video_id, _motivo_error(e))
+                    self.resumen.errores += 1
+                    self._registrar(fila | {"estado": "sin_fecha", "motivo": unir_motivo(
+                        f"no se pudo mover a la carpeta con fecha: {_motivo_error(e)}", nota)})
+                    return None
             fila |= {"ruta_archivo": self._ruta_relativa(archivo), "estado": "descargado",
                      "motivo": unir_motivo("", nota)}
             self._registrar(fila)
@@ -320,15 +328,28 @@ class _Corrida:
                 "fecha_descarga": (previa or {}).get("fecha_descarga", "")}
 
     def _mover_desde_sin_fecha(self, video: VideoPlano, fila: dict[str, str], destino: Path) -> dict[str, str]:
-        """Mueve el audio bajado sin fecha y sus hermanos (.info.json, .es.srt) a la ruta con fecha."""
+        """Mueve el audio bajado sin fecha y sus hermanos (.info.json, .es.srt) a la ruta con fecha.
+
+        Primero el audio: si falla, lanza OSError sin haber movido nada. Nunca pisa un archivo que ya existe."""
         origen = ruta_media_sin_fecha(self.config.carpeta_salida, self.config.formato, video.fuente, video.video_id)
+        ext = FORMATOS[self.config.formato][1]
         destino.parent.mkdir(parents=True, exist_ok=True)
-        cambios: dict[str, str] = {}
+        Path(f"{origen}.{ext}").rename(f"{destino}.{ext}")
         for archivo in sorted(origen.parent.glob(f"{origen.name}.*")):
             nuevo = destino.parent / f"{destino.name}{archivo.name[len(origen.name):]}"
-            archivo.rename(nuevo)
-            if fila.get("ruta_subtitulos") == self._ruta_relativa(archivo):
-                cambios["ruta_subtitulos"] = self._ruta_relativa(nuevo)
+            if nuevo.exists():
+                log.warning("– %s: ya existe %s, %s queda en sin_fecha/", video.video_id, nuevo.name, archivo.name)
+                continue
+            try:
+                archivo.rename(nuevo)
+            except OSError as e:
+                log.warning("– %s: no se pudo mover %s: %s", video.video_id, archivo.name, _motivo_error(e))
+        cambios: dict[str, str] = {}
+        viejo = f"{self._ruta_relativa(origen)}."
+        if fila.get("ruta_subtitulos", "").startswith(viejo):
+            nueva = f"{self._ruta_relativa(destino)}.{fila['ruta_subtitulos'][len(viejo):]}"
+            if (self.config.carpeta_salida / nueva).exists():
+                cambios["ruta_subtitulos"] = nueva
         log.info("→ %s ya tiene fecha: movido a %s", video.video_id, self._ruta_relativa(destino.parent))
         return cambios
 

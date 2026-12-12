@@ -181,6 +181,56 @@ def test_sin_fecha_que_recibe_fecha_se_mueve_sin_rebajar(cfg):
     assert list((cfg.carpeta_salida / "audios/PJ/sin_fecha").glob("p1*")) == []
 
 
+def test_dry_run_no_mueve_el_audio_sin_fecha(cfg):
+    correr(cfg, FakeCliente())
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")
+    correr(cfg, FakeCliente(), dry_run=True)
+    sin_fecha = cfg.carpeta_salida / "audios/PJ/sin_fecha"
+    assert sorted(f.name for f in sin_fecha.glob("p1*")) == ["p1.es.srt", "p1.m4a"]
+    assert list((cfg.carpeta_salida / "audios/PJ/2026").glob("*p1*")) == []
+    _, _, csv = correr(cfg, FakeCliente())   # la corrida real sí lo mueve, sin perder datos
+    p1 = csv.get("p1")
+    assert (p1["estado"], p1["ruta_archivo"], p1["ruta_subtitulos"], p1["fecha_descarga"]) == (
+        "descargado", "audios/PJ/2026/2026-10-20_p1.m4a", "audios/PJ/2026/2026-10-20_p1.es.srt", "02/12/2026 10:00")
+
+
+def test_mover_que_falla_no_corta_la_corrida(cfg, monkeypatch, caplog):
+    correr(cfg, FakeCliente())
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")
+    rename = Path.rename
+
+    def rename_bloqueado(self, destino):
+        if self.suffix == ".m4a":
+            raise PermissionError("el archivo está abierto en Windows")
+        return rename(self, destino)
+    monkeypatch.setattr(Path, "rename", rename_bloqueado)
+    with caplog.at_level(logging.WARNING, logger="audiencias.runner"):
+        r, _, csv = correr(cfg, FakeCliente())
+    p1 = csv.get("p1")
+    assert (p1["estado"], p1["ruta_archivo"], p1["ruta_subtitulos"]) == (
+        "sin_fecha", "audios/PJ/sin_fecha/p1.m4a", "audios/PJ/sin_fecha/p1.es.srt")
+    assert p1["motivo"] == "no se pudo mover a la carpeta con fecha: PermissionError: el archivo está abierto en Windows"
+    assert sorted(f.name for f in (cfg.carpeta_salida / "audios/PJ/sin_fecha").glob("p1*")) == ["p1.es.srt", "p1.m4a"]
+    assert r.errores == 1 and any("✗ p1: no se pudo mover" in m.getMessage() for m in caplog.records)
+    monkeypatch.setattr(Path, "rename", rename)
+    _, _, csv = correr(cfg, FakeCliente())
+    assert (csv.get("p1")["estado"], csv.get("p1")["ruta_subtitulos"]) == (
+        "descargado", "audios/PJ/2026/2026-10-20_p1.es.srt")
+
+
+def test_mover_no_pisa_archivos_que_ya_existen(cfg):
+    correr(cfg, FakeCliente())
+    (cfg.carpeta_salida / "audios/PJ/sin_fecha/p1.info.json").write_text("nuevo")
+    fechada = cfg.carpeta_salida / "audios/PJ/2026"
+    fechada.mkdir(parents=True, exist_ok=True)
+    (fechada / "2026-10-20_p1.info.json").write_text("viejo")
+    marcar(cfg, "p1", fecha_audiencia="20/10/2026")
+    _, _, csv = correr(cfg, FakeCliente())
+    assert csv.get("p1")["ruta_archivo"] == "audios/PJ/2026/2026-10-20_p1.m4a"
+    assert (fechada / "2026-10-20_p1.info.json").read_text() == "viejo"
+    assert (cfg.carpeta_salida / "audios/PJ/sin_fecha/p1.info.json").read_text() == "nuevo"
+
+
 def test_sin_fecha_que_recibe_fecha_de_otro_anio_queda_filtrado_con_su_audio(cfg):
     correr(cfg, FakeCliente())
     marcar(cfg, "p1", fecha_audiencia="20/10/2019")
