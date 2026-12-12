@@ -24,7 +24,7 @@ Todo se configura en `config.yaml`:
 |---|---|
 | `anios` | Años a descargar. Ej.: `[2024, 2025, 2026]` |
 | `formato` | `audio` (por defecto, `.m4a`, unos 58 MB por hora) o `video` (`.mp4`) |
-| `subtitulos_sin_fecha` | `true` para bajar los subtítulos de los videos sin fecha en el título (unos 1 MB cada uno). Ponlo en `false` los días de mala conexión |
+| `subtitulos_youtube` | `true` para pedir a YouTube los subtítulos automáticos (`.es.srt`) de cada audio. Está en `false`: YouTube bloquea esos pedidos (429) y la transcripción se hará con Whisper (ver [Tarea pendiente](#tarea-pendiente-transcribir-con-whisper)) |
 | `calidad_max` | Altura máxima del video en px (720 → 720p). Solo aplica con `formato: video` |
 | `pausa_entre_descargas_seg` | Segundos de espera entre requests a YouTube (descargas y subtítulos), para no saturarlo. Aparte, si YouTube bloquea (429, "not a bot") o se cae la red, el script espera 2, 5, 15 y 30 min y reintenta el mismo pedido |
 | `carpeta_salida` | Dónde se guarda todo: `/mnt/e/audiencias` (el disco `E:\audiencias` visto desde WSL). Si es relativa, se resuelve contra la carpeta del `config.yaml` |
@@ -42,7 +42,7 @@ Si cambias `formato`, usa otra `carpeta_salida`. El download archive no distingu
 ## Uso
 
 ```bash
-uv run audiencias --dry-run            # qué se descargaría, cuántas horas, cuántos GB y cuántas consultas de subtítulos. No escribe nada.
+uv run audiencias --dry-run            # qué se descargaría, cuántas horas y cuántos GB. No escribe nada.
 uv run audiencias                      # corrida real
 uv run audiencias --fuente TC          # una sola fuente (TC, JNE o PJ)
 uv run audiencias --config otra.yaml   # otra configuración
@@ -59,10 +59,10 @@ Cada video se evalúa con estas reglas, en orden. En `motivo` queda la primera q
 1. La fuente está activa.
 2. El título no tiene keywords de `excluir` y sí tiene alguna de `incluir`.
 3. No es una transmisión en vivo ni programada, y su duración es mayor a 0.
-4. El año de la audiencia está en `anios`. La fecha se saca del título. Si el título no trae fecha, el video no se descarga y queda marcado como `sin_fecha` (ver [Videos sin fecha en el título](#videos-sin-fecha-en-el-título)).
+4. El año de la audiencia está en `anios`. La fecha se saca del título. Si el título no trae fecha, el audio igual se baja, a una carpeta aparte, y la fila queda como `sin_fecha` (ver [Videos sin fecha en el título](#videos-sin-fecha-en-el-título)).
 5. La duración está dentro del rango de la fuente.
 
-Un video sin fecha cuya duración está fuera del rango queda como `filtrado`, no como `sin_fecha`. Así, `sin_fecha` lista solo los videos a los que únicamente les falta la fecha para descargarse.
+Un video sin fecha cuya duración está fuera del rango queda como `filtrado`, no como `sin_fecha`. Así, `sin_fecha` lista solo los videos a los que únicamente les falta la fecha.
 
 ## Salida
 
@@ -76,13 +76,13 @@ Un video sin fecha cuya duración está fuera del rango queda como `filtrado`, n
     TC/2026/2026-11-24_Pleno_<video_id>.info.json
     JNE/2026/2026-08-18_Pleno_<video_id>.m4a
     PJ/2025/2025-10-24_<video_id>.m4a
-  subtitulos_sin_fecha/
-    PJ/<video_id>.es.srt
+    PJ/sin_fecha/<video_id>.m4a          (videos sin fecha en el título)
+  subtitulos_sin_fecha/                  (de corridas anteriores; ya no se usa)
 ```
 
 Con `formato: video` la carpeta es `videos/` y los archivos son `.mp4`.
 
-La carpeta del año y la fecha del nombre salen de `fecha_audiencia`. Junto a cada audio quedan sus subtítulos (`.es.srt`, si YouTube los tiene) y el `.info.json` completo que devuelve yt-dlp. Los subtítulos de los videos sin fecha van en `subtitulos_sin_fecha/<fuente>/`.
+La carpeta del año y la fecha del nombre salen de `fecha_audiencia`. Junto a cada audio queda el `.info.json` completo que devuelve yt-dlp y, con `subtitulos_youtube: true`, sus subtítulos (`.es.srt`, si YouTube los tiene).
 
 `metadata.csv` va en UTF-8 con BOM, para que Excel muestre bien las tildes. Tiene una fila por video evaluado, incluidos los filtrados:
 
@@ -92,45 +92,54 @@ La carpeta del año y la fecha del nombre salen de `fecha_audiencia`. Junto a ca
 | `video_id`, `url` | ID y URL de YouTube |
 | `titulo` | Título original |
 | `fecha_audiencia` | `dd/mm/yyyy`, sacada del título. Si el título no trae fecha, queda vacía hasta que otro proceso la llene |
-| `fecha_publicacion` | `dd/mm/yyyy`, fecha de publicación en YouTube. Solo en videos descargados y en sin_fecha con subtítulos pedidos. Nunca se usa como fecha de la audiencia |
+| `fecha_publicacion` | `dd/mm/yyyy`, fecha de publicación en YouTube. Solo en videos descargados (con o sin fecha). Nunca se usa como fecha de la audiencia |
 | `organo` | TC: `Pleno` / `Sala Primera` / `Sala Segunda`. JNE: `Pleno`. PJ: vacío |
 | `duracion_seg` | Duración en segundos |
 | `descripcion` | Descripción del video. Mismos casos que `fecha_publicacion` |
-| `ruta_archivo` | Ruta del `.m4a` (o `.mp4`), relativa a `carpeta_salida`. Vacía si no se descargó |
+| `ruta_archivo` | Ruta del `.m4a` (o `.mp4`), relativa a `carpeta_salida`. Vacía si no se descargó. En los `sin_fecha` bajados apunta a `audios/<fuente>/sin_fecha/` |
 | `subtitulos` | `descargado` / `no_disponible` (el video no tiene subtítulos en español, o falló de forma permanente) / `error` (fallo pasajero, se reintenta) / vacío (no se pidieron) |
 | `ruta_subtitulos` | Ruta del `.es.srt`, relativa a `carpeta_salida`. Vacía si no hay |
 | `fecha_descarga` | `dd/mm/yyyy HH:MM` |
 | `estado` | `descargado` / `filtrado` / `sin_fecha` / `error` |
 | `motivo` | Por qué se filtró, por qué falta la fecha o el mensaje de error. Si algo pasó con los subtítulos, se agrega al final como `… \| subtítulos: <mensaje>` |
 
-**`fecha_publicacion` y `descripcion` solo se llenan cuando se consulta el video**: al descargarlo o al pedir sus subtítulos. El listado de YouTube trae título y duración, pero no esos dos datos. Pedirlos cuesta alrededor de 1 MB y 2 segundos por video, y los 3 canales suman más de 5000 videos.
+**`fecha_publicacion` y `descripcion` solo se llenan cuando se consulta el video**: al descargarlo. El listado de YouTube trae título y duración, pero no esos dos datos. Pedirlos cuesta alrededor de 1 MB y 2 segundos por video, y los 3 canales suman más de 5000 videos.
 
 ## Videos sin fecha en el título
 
-Muchos títulos no traen fecha, sobre todo los del PJ (`🔴#EnVivo | JUICIO ORAL CONTRA ...`). Esos videos no se descargan: quedan en el CSV con `estado = sin_fecha` y `motivo = sin fecha en el título`.
-
-Con `subtitulos_sin_fecha: true` se bajan sus subtítulos a `subtitulos_sin_fecha/<fuente>/<video_id>.es.srt`, sin bajar el audio, y se llenan su `fecha_publicacion` y su `descripcion`. Lo que se dice al inicio de la audiencia y la descripción suelen tener la fecha.
+Muchos títulos no traen fecha, sobre todo los del PJ (`🔴#EnVivo | JUICIO ORAL CONTRA ...`). Si pasan las keywords y la duración, su audio se baja igual a `audios/<fuente>/sin_fecha/<video_id>.m4a`, y la fila queda con `estado = sin_fecha`, `motivo = sin fecha en el título` y `ruta_archivo` llena. Como no se sabe el año, no se filtran por `anios`.
 
 Para completarlos:
 
-1. Filtra en `metadata.csv` las filas con `estado = sin_fecha`. Para cada una, lee su `.srt` (`ruta_subtitulos`) y su `descripcion`.
+1. Filtra en `metadata.csv` las filas con `estado = sin_fecha`. Saca la fecha de la transcripción de su audio (ver [Tarea pendiente](#tarea-pendiente-transcribir-con-whisper)) y de su `descripcion`.
 2. Llena su columna `fecha_audiencia` con `dd/mm/yyyy`, a mano o con otra herramienta (por ejemplo, otra IA). No cambies las otras columnas y guarda el archivo en UTF-8.
-3. Vuelve a correr `uv run audiencias`. Esos videos se evalúan con la fecha que pusiste: si el año está en `anios`, se descargan; si no, quedan como `filtrado`.
+3. Vuelve a correr `uv run audiencias`. Con la fecha, el video se re-evalúa:
+   - si pasa los filtros, el audio y sus archivos hermanos (`.info.json`, `.es.srt`) se mueven a `audios/<fuente>/<año>/` con el nombre normal y la fila queda `descargado`, sin volver a bajarlo;
+   - si no pasa (por ejemplo, el año no está en `anios`), queda `filtrado` y el audio se queda en `sin_fecha/`. El script nunca borra archivos.
+
+## Tarea pendiente: transcribir con Whisper
+
+No se usan los subtítulos automáticos de YouTube: no son confiables y YouTube bloquea los pedidos. La transcripción se hará localmente con Whisper, para todos los audios.
+
+- **Entrada:** cada `ruta_archivo` de `metadata.csv` con `estado = descargado` o `sin_fecha`.
+- **Salida propuesta:** junto a cada audio, `<mismo nombre>.whisper.srt` (con tiempos) y `.whisper.txt`. Si el audio se mueve de `sin_fecha/` a su carpeta con fecha, los archivos hermanos se mueven con él.
+- **Usos:** sacar la fecha de los `sin_fecha` (lo que se dice al inicio de la audiencia suele tenerla) y el análisis de la tesis.
+- **Por definir:** el modelo y el idioma (por ejemplo `large-v3` con `language=es`), si se corre en CPU o GPU, y cuánto tarda por hora de audio en esta máquina.
 
 ## Re-ejecución
 
 - Se puede correr las veces que haga falta. Lo descargado no se vuelve a descargar (usa el download archive de yt-dlp) y el CSV no duplica filas.
 - Las filas `filtrado`, `sin_fecha` y `error` se re-evalúan en cada corrida. Si cambias la config, por ejemplo subiendo `duracion_max_min`, la siguiente corrida descarga lo que ahora pasa. Los errores se reintentan solos.
-- Una `fecha_audiencia` llenada a mano en una fila sin fecha en el título se conserva entre corridas. Cuando ese video se descarga, sus subtítulos se vuelven a bajar junto al audio.
-- Subtítulos: cada video se consulta una sola vez. Con `subtitulos = descargado` (y el `.srt` en su lugar) o `no_disponible` no se vuelve a pedir; con `error` o vacío, sí. Un audio ya descargado cuyo `.srt` falló o se borró recupera los subtítulos sin bajar de nuevo el audio.
+- Una `fecha_audiencia` llenada a mano en una fila sin fecha en el título se conserva entre corridas. Si su audio ya estaba en `sin_fecha/`, se mueve a la carpeta con fecha sin volver a bajarlo.
+- Subtítulos (solo con `subtitulos_youtube: true`): cada video se consulta una sola vez. Con `subtitulos = descargado` (y el `.srt` en su lugar) o `no_disponible` no se vuelve a pedir; con `error` o vacío, sí. Un audio ya descargado cuyo `.srt` falló o se borró recupera los subtítulos sin bajar de nuevo el audio.
 - Para forzar que se vuelvan a pedir los subtítulos de un video `no_disponible` (por ejemplo, una transmisión reciente a la que YouTube todavía no les había generado subtítulos), borra su celda `subtitulos` en el CSV.
 - Si cortas una corrida con Ctrl+C, lo ya descargado queda registrado en el CSV.
 - `--dry-run` no escribe nada.
 
 ## Tiempos y espacio
 
-- `--dry-run` solo lista los canales; no pide la metadata de cada video. Estima los GB con la duración e imprime cuántas consultas de subtítulos quedan pendientes. Tarda unos minutos, sobre todo por el TC, que tiene unos 3500 videos.
-- En la corrida real, además, se pide la metadata de cada video que se descarga (alrededor de 1 MB), luego el audio y luego sus subtítulos (alrededor de 1 MB por consulta).
+- `--dry-run` solo lista los canales; no pide la metadata de cada video. Estima los GB con la duración y, con `subtitulos_youtube: true`, cuántas consultas de subtítulos quedan pendientes. Tarda unos minutos, sobre todo por el TC, que tiene unos 3500 videos.
+- En la corrida real, además, se pide la metadata de cada video que se descarga (alrededor de 1 MB), luego el audio y, con `subtitulos_youtube: true`, sus subtítulos (alrededor de 1 MB por consulta).
 - En audio, cada hora ocupa unos 58 MB. Con `formato: video` a 720p, unos 0.42 GB; con `calidad_max: 360`, bastante menos.
 
 ## Problemas comunes
